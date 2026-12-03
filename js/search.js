@@ -4,8 +4,8 @@
 // (vraag + antwoord, alinea's) op relevantie. Geen DOM-afhankelijkheden, zodat
 // dit bestand ook in Node getest kan worden.
 
-import { SYNONIEMEN } from "./synoniemen.js";
-import { termsOf } from "./onderwerpen.js";
+import { SYNONIEMEN } from "./synoniemen.js?v=20261203";
+import { termsOf } from "./onderwerpen.js?v=20261203";
 
 export const SRU_URL = "https://repository.overheid.nl/sru";
 const RARE_DF = 300; // termen die in maximaal zoveel stukken staan, halen we volledig op

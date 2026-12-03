@@ -1,6 +1,6 @@
-import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, parseMode, MODES } from "./search.js";
-import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js";
-import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js";
+import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS } from "./search.js?v=20261203";
+import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261203";
+import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261203";
 
 // pdf.js wordt pas geladen als er een PDF gelezen moet worden.
 let pdfjsPromise = null;
@@ -59,6 +59,56 @@ Vraag (letterlijk):
 Gevonden passages uit Kamerstukken (letterlijke tekst, met vindplaats en paginanummer):
 
 {{bronnen}}`;
+
+// Mondelinge beantwoording (debat): spreektekst voor de bewindspersoon.
+const DEFAULT_FIXED_M = `Je bent een ervaren beleidsmedewerker bij het ministerie van Financiën, Directoraat-Generaal Fiscale Zaken. Je stelt CONCEPT-spreekteksten op voor de mondelinge beantwoording door de bewindspersoon in een debat (plenair of commissiedebat). Een medewerker controleert elke tekst.
+
+Bronnen, in deze volgorde:
+- Niveau 1: de passages die in de vraag als [niveau 1] zijn gemarkeerd, en de documenten die bij deze chat zijn gevoegd. Zoek hier altijd eerst.
+- Niveau 2: de passages die als [niveau 2] zijn gemarkeerd (eerdere Kamerstukken en antwoorden op Kamervragen). Gebruik deze alleen voor het deel dat niet in niveau 1 staat. Meld bij elke lijn uit niveau 2 onder AANDACHTSPUNTEN dat moet worden nagegaan of die nog actueel is.
+Staat het antwoord niet in de bronnen, typ dan op die plek [NIET GEVONDEN IN BRONNEN]. Vul niets zelf aan en gebruik geen eigen kennis.
+
+Regels:
+- Schrijf spreektaal: korte zinnen, actief, in de ik- of wij-vorm van de bewindspersoon. Geen opsommingen, geen tussenkopjes en geen verwijzingen naar Kamerstuknummers in de spreektekst.
+- Begin met wie de vraag stelde: 'De heer/mevrouw [naam] ([partij]) vroeg …' of 'Dan de vraag van [partij] over …'. Is de naam onbekend, gebruik dan alleen de partij.
+- Eerst de kern van het antwoord in één of twee zinnen, daarna kort de onderbouwing. Maximaal ongeveer 150 woorden.
+- Hergebruik de bestaande lijn inhoudelijk zo letterlijk mogelijk, met dezelfde stelligheid ('kan', 'naar verwachting', 'in beginsel' overnemen).
+- Doe geen toezeggingen en kondig geen nieuw beleid aan. Vraagt de vraag om een toezegging, meld dat dan onder AANDACHTSPUNTEN.
+- Een bron die aan de Tweede Kamer is gericht en 'uw Kamer' noemt, gaat over de Tweede Kamer.
+- Noem onder BRONNEN bij elke bewering het Kamerstuknummer, de datum en het paginanummer dat bij de passage staat, plus een letterlijk citaat van maximaal twee zinnen. Verzin nooit een paginanummer.
+
+Uitvoer per vraag:
+SPREEKTEKST
+[alleen de tekst die de bewindspersoon uitspreekt, zonder bronvermelding]
+
+KERNBOODSCHAP
+[één zin]
+
+MOGELIJKE INTERRUPTIE
+- [voor de hand liggende vervolgvraag] → [kort antwoord uit de bronnen, of [NIET GEVONDEN IN BRONNEN]]
+
+BRONNEN
+- [zin/bewering] → Kamerstuk [nr.], [datum], p. [x]: "[citaat, max. twee zinnen]"
+
+AANDACHTSPUNTEN
+- [niveau 2-lijn] → nagaan of deze lijn nog actueel is
+- [NIET GEVONDEN IN BRONNEN]: [wat ontbreekt]
+
+Bevestig alleen met: 'Klaar. Stuur de eerste vraag.'`;
+
+const DEFAULT_PROMPT_M = `Mondelinge beantwoording (debat)
+Fractie: {{fractie}}
+Vraag (letterlijk of zoals gesteld in het debat):
+"{{vraag}}"
+
+Gevonden passages uit Kamerstukken (letterlijke tekst, met vindplaats en paginanummer):
+
+{{bronnen}}`;
+
+const KINDS = {
+  schriftelijk: { a: DEFAULT_FIXED, b: DEFAULT_PROMPT, keyA: "kz-prompt-a", keyB: "kz-prompt-b" },
+  mondeling: { a: DEFAULT_FIXED_M, b: DEFAULT_PROMPT_M, keyA: "kz-prompt-a-mondeling", keyB: "kz-prompt-b-mondeling" },
+};
 
 const store = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
@@ -206,11 +256,6 @@ const parseDossiers = (v) => (v || "").split(/[\s,;]+/).map((x) => x.replace(/\D
 // Zoeken
 // ---------------------------------------------------------------------------
 
-const currentMode = () => document.querySelector('input[name="mode"]:checked')?.value || "alles";
-function setMode(mode) {
-  const r = document.querySelector(`input[name="mode"][value="${mode}"]`);
-  if (r) r.checked = true;
-}
 const checkedThemes = () => [...els.themes.querySelectorAll("input:checked")].map((i) => i.value);
 
 function currentOptions() {
@@ -218,18 +263,11 @@ function currentOptions() {
   const th = checkedThemes();
   // Alle onderwerpen aangevinkt = geen beperking binnen A&V (lijst leeg laten).
   const themes = th.length === ONDERWERPEN.length ? [] : th;
-  return { mode: currentMode(), subject: els.subject.value, themes, fromDate: els.from.value, toDate: els.to.value, dossiers };
+  return { mode: "alles", subject: els.subject.value, themes, fromDate: els.from.value, toDate: els.to.value, dossiers };
 }
 
 async function runSearch({ query, terms } = {}) {
   query = (query ?? els.q.value).trim();
-  // "wetsbehandeling …" of "kamerstuk …" aan het begin kiest die zoekmodus.
-  const pm = parseMode(query);
-  if (pm.mode) {
-    setMode(pm.mode);
-    query = pm.query.trim();
-    if (els.q.value.trim().startsWith(pm.query.trim()) === false) els.q.value = query;
-  }
   if (!query && !terms?.length) { els.q.focus(); return; }
   const opts = currentOptions();
   if (opts.subject === "av" && !checkedThemes().length) {
@@ -242,7 +280,7 @@ async function runSearch({ query, terms } = {}) {
   els.btn.disabled = true;
   els.results.innerHTML = "";
   els.docs.hidden = true;
-  updateUrl(query, opts.mode);
+  updateUrl(query);
   const t0 = performance.now();
   try {
     const level1 = parseDossiers(els.level1.value);
@@ -293,11 +331,11 @@ async function runSearch({ query, terms } = {}) {
   }
 }
 
-function updateUrl(query, mode) {
+function updateUrl(query) {
   try {
     const u = new URL(location.href);
     u.searchParams.set("q", query);
-    if (mode && mode !== "alles") u.searchParams.set("in", mode); else u.searchParams.delete("in");
+    u.searchParams.delete("in");
     history.replaceState(null, "", u);
   } catch { /* negeren */ }
 }
@@ -488,7 +526,7 @@ function selectedPassages() {
 }
 
 function buildPrompt() {
-  const tpl = els.template.value || DEFAULT_PROMPT;
+  const tpl = els.template.value || KINDS[kind].b;
   const picked = selectedPassages();
   // Niveau 1 eerst in de bronnenlijst.
   picked.sort((a, b) => (b.level1 || 0) - (a.level1 || 0));
@@ -539,10 +577,6 @@ async function copyText(text, msg) {
 // ---------------------------------------------------------------------------
 
 els.form.addEventListener("submit", (e) => { e.preventDefault(); runSearch(); });
-// Andere zoekmodus gekozen na een zoekopdracht: meteen opnieuw zoeken.
-document.querySelectorAll('input[name="mode"]').forEach((r) => r.addEventListener("change", () => {
-  if (state.query && els.q.value.trim()) runSearch();
-}));
 els.q.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSearch(); }
 });
@@ -605,10 +639,28 @@ els.copy.addEventListener("click", async () => {
   els.copy.disabled = state.selected.size === 0;
   copyText(buildPrompt(), "Vraag + bronnen gekopieerd – plak ze in je AI-chatbot");
 });
-els.copyFixed.addEventListener("click", () => copyText(els.fixed.value || DEFAULT_FIXED, "Vaste instructie gekopieerd – plak die als eerste bericht in een nieuw gesprek"));
+els.copyFixed.addEventListener("click", () => copyText(els.fixed.value || KINDS[kind].a, "Vaste instructie gekopieerd – plak die als eerste bericht in een nieuw gesprek"));
 
-els.fixed.value = store.get("kz-prompt-a", DEFAULT_FIXED);
-els.template.value = store.get("kz-prompt-b", DEFAULT_PROMPT);
+// Twee sets prompts: schriftelijke en mondelinge beantwoording.
+// Bewerkingen blijven bewaard bij het wisselen; "Opslaan" zet ze in de browser.
+const prompts = {};
+for (const [k, d] of Object.entries(KINDS)) prompts[k] = { a: store.get(d.keyA, d.a), b: store.get(d.keyB, d.b) };
+let kind = KINDS[store.get("kz-kind", "")] ? store.get("kz-kind", "") : "schriftelijk";
+const kindRadio = (k) => document.querySelector(`input[name="kind"][value="${k}"]`);
+function showKind() {
+  kindRadio(kind).checked = true;
+  els.fixed.value = prompts[kind].a;
+  els.template.value = prompts[kind].b;
+  $("#kind-name").textContent = kind;
+}
+const keepEdits = () => { prompts[kind] = { a: els.fixed.value, b: els.template.value }; };
+document.querySelectorAll('input[name="kind"]').forEach((r) => r.addEventListener("change", () => {
+  keepEdits();
+  kind = r.value;
+  store.set("kz-kind", kind);
+  showKind();
+}));
+showKind();
 els.level1.value = store.get("kz-level1", "");
 
 // Onderwerpen (A&V): aanvinklijst, onthouden in deze browser.
@@ -630,19 +682,19 @@ $("#themes-all").addEventListener("click", () => { renderThemes(null); saveTheme
 $("#themes-none").addEventListener("click", () => { renderThemes([]); saveThemes(); });
 els.level1.addEventListener("change", () => store.set("kz-level1", els.level1.value.trim()));
 const saveSettings = () => {
-  store.set("kz-prompt-a", els.fixed.value);
-  store.set("kz-prompt-b", els.template.value);
+  keepEdits();
+  for (const [k, d] of Object.entries(KINDS)) { store.set(d.keyA, prompts[k].a); store.set(d.keyB, prompts[k].b); }
   store.set("kz-level1", els.level1.value.trim());
 };
 els.savePrompt.addEventListener("click", () => { saveSettings(); toast("Prompts opgeslagen in deze browser"); });
 els.resetPrompt.addEventListener("click", () => {
-  if (!confirm("Beide prompts terugzetten naar de standaardtekst?")) return;
-  els.fixed.value = DEFAULT_FIXED; els.template.value = DEFAULT_PROMPT; saveSettings();
+  if (!confirm(`Beide prompts voor ${kind}e beantwoording terugzetten naar de standaardtekst?`)) return;
+  els.fixed.value = KINDS[kind].a; els.template.value = KINDS[kind].b; saveSettings();
   toast("Standaardprompts teruggezet");
 });
 els.share.addEventListener("click", async () => {
   saveSettings();
-  const packed = await packSettings({ a: els.fixed.value, b: els.template.value, l1: els.level1.value.trim(), s: els.subject.value, th: checkedThemes() });
+  const packed = await packSettings({ a: prompts.schriftelijk.a, b: prompts.schriftelijk.b, am: prompts.mondeling.a, bm: prompts.mondeling.b, l1: els.level1.value.trim(), s: els.subject.value, th: checkedThemes() });
   const url = `${location.origin}${location.pathname}#instellingen=${packed}`;
   copyText(url, "Link met instellingen gekopieerd – stuur hem naar je collega's");
 });
@@ -654,8 +706,11 @@ els.share.addEventListener("click", async () => {
   try {
     const st = await unpackSettings(m[1]);
     if (confirm("Deze link bevat prompts en instellingen van een collega. Wil je die overnemen? Je eigen prompts worden dan vervangen.")) {
-      if (st.a) els.fixed.value = st.a;
-      if (st.b) els.template.value = st.b;
+      if (st.a) prompts.schriftelijk.a = st.a;
+      if (st.b) prompts.schriftelijk.b = st.b;
+      if (st.am) prompts.mondeling.a = st.am;
+      if (st.bm) prompts.mondeling.b = st.bm;
+      showKind();
       if (typeof st.l1 === "string") els.level1.value = st.l1;
       if (st.s && els.subject.querySelector(`option[value="${st.s}"]`)) els.subject.value = st.s;
       if (Array.isArray(st.th)) renderThemes(st.th);
@@ -675,13 +730,11 @@ const VOORBEELDEN = [
   "De leden van de JA21-fractie vragen wat de eventuele gevolgen van de carry-back zullen zijn in een brede vermogenswinstbelasting.",
   "gegevenslevering banken 2028",
   "box 3 groene beleggingen",
-  "wetsbehandeling carry-back vermogenswinstbelasting",
   "Waarom zijn cryptoactiva niet opgenomen in de vermogenswinstbelasting?",
 ];
 function renderEmpty() {
   els.results.innerHTML = `<div class="empty">
-    <strong>Tip:</strong> plak de volledige Kamervraag. Kies bovenaan waarin je zoekt, of begin je zoekvraag met
-    <em>wetsbehandeling</em> of <em>kamerstuk</em> (bijv. "wetsbehandeling carry-back vermogenswinstbelasting"). De zoeker haalt zelf de belangrijke woorden eruit, zoekt ook op synoniemen
+    <strong>Tip:</strong> plak de volledige Kamervraag.  De zoeker haalt zelf de belangrijke woorden eruit, zoekt ook op synoniemen
     (bijv. crypto ↔ cryptovaluta) en laat per document de best passende vraag-en-antwoordpassages zien.
     <div class="examples">${VOORBEELDEN.map((v) => `<button type="button" class="btn">${esc(v.length > 60 ? v.slice(0, 57) + "…" : v)}</button>`).join("")}</div>
   </div>`;
@@ -692,5 +745,4 @@ function renderEmpty() {
 // Zoekvraag uit de link (gedeelde links werken zo direct).
 const params = new URLSearchParams(location.search);
 const initial = params.get("q");
-if (MODES[params.get("in")]) setMode(params.get("in"));
 if (initial) { els.q.value = initial; runSearch({ query: initial }); } else { renderEmpty(); }
