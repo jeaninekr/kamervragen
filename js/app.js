@@ -37,15 +37,18 @@ Regels:
 - Hergebruik de bestaande lijn zo letterlijk mogelijk, met dezelfde stelligheid ('kan', 'naar verwachting', 'in beginsel' overnemen).
 - Doe geen toezeggingen en kondig geen nieuw beleid aan.
 - Een bron die aan de Tweede Kamer is gericht en 'uw Kamer' noemt, gaat over de Tweede Kamer.
-- Noem bij elke bewering de bron met Kamerstuknummer, datum en het paginanummer dat bij de passage staat, plus een letterlijk citaat van maximaal twee zinnen. Verzin nooit een paginanummer.
+- Zet geen bronvermelding in de antwoordtekst zelf. Noem onder BRONNEN bij elke bewering het Kamerstuknummer, de datum en het paginanummer dat bij de passage staat, plus een letterlijk citaat van maximaal twee zinnen. Verzin nooit een paginanummer.
 
 Uitvoer per vraag:
 CONCEPTANTWOORD
-[alleen de antwoordtekst]
+[alleen de antwoordtekst, zonder bronvermelding — zo kan het direct de nota in]
 
--------- CONTROLE (niet kopiëren) --------
-Bronnen: …
-Aandachtspunten: …
+BRONNEN
+- [zin/bewering] → Kamerstuk [nr.], [datum], p. [x]: "[citaat, max. twee zinnen]"
+
+AANDACHTSPUNTEN
+- [niveau 2-lijn] → nagaan of deze lijn nog actueel is
+- [NIET GEVONDEN IN BRONNEN]: [wat ontbreekt]
 
 Bevestig alleen met: 'Klaar. Stuur de eerste vraag.'`;
 
