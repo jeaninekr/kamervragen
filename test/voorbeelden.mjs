@@ -16,7 +16,7 @@ for (const v of only) {
   const t0 = Date.now();
   console.log("\n=== " + v.slice(0, 90));
   console.log("termen:", extractTerms(v).map(t => t.term).join(", "));
-  const r = await search(v, { pdfToText: pdfjs ? (d) => pdfToParagraphs(d, pdfjs) : undefined });
+  const r = await search(v, { subject: process.env.SUBJECT || "av", mode: process.env.MODE || "alles", pdfToText: pdfjs ? (d) => pdfToParagraphs(d, pdfjs) : undefined });
   console.log("gewogen:", r.terms.map(t => `${t.term}(${t.df})`).join(", "), "| kandidaten", r.candidates.length, "|", (Date.now()-t0)/1000+"s");
   for (const p of r.passages.slice(0, 4)) {
     console.log(`- [${p.score.toFixed(1)}] ${p.doc.id} ${p.doc.date} ${p.doc.subtype} | ${p.doc.title.slice(0,70)}`);

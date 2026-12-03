@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Is mijn vraag al gesteld?</title>
-  <meta name="description" content="Zoek in eerdere antwoorden op Kamervragen en Kamerstukken over belastingen.">
+  <meta name="description" content="Zoek in eerdere antwoorden op Kamervragen, Kamerstukken en wetsbehandelingen over Arbeid en Vermogen.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231f3a68'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='white' font-family='Georgia,serif' font-weight='700'>?</text></svg>">
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -12,35 +12,44 @@
   <header class="site-header">
     <div class="wrap">
       <h1>Is mijn vraag al gesteld?</h1>
-      <p class="tagline">Zoek in eerdere antwoorden op Kamervragen, Kamerbrieven, nota's en debatten over belastingen. Plak een vraag of typ een paar steekwoorden.</p>
+      <p class="tagline">Zoek in eerdere antwoorden op Kamervragen, Kamerbrieven, wetsbehandelingen en debatten over de onderwerpen van Arbeid en Vermogen. Plak een vraag of typ een paar steekwoorden.</p>
     </div>
   </header>
 
   <main class="wrap">
     <form id="search-form" class="search-card" autocomplete="off">
+      <div class="modes" role="radiogroup" aria-label="Zoek in">
+        <span class="modes-label">Zoek in:</span>
+        <label title="Antwoorden op Kamervragen en Kamerstukken"><input type="radio" name="mode" value="alles" checked> Alles</label>
+        <label title="Alleen antwoorden op schriftelijke Kamervragen (Aanhangsel van de Handelingen)"><input type="radio" name="mode" value="kamervragen"> Kamervragen</label>
+        <label title="Alleen Kamerstukken: brieven, nota's, verslagen, memories van toelichting, moties"><input type="radio" name="mode" value="kamerstuk"> Kamerstukken</label>
+        <label title="De stukken van een wetsvoorstel: memorie van toelichting, (voorlopig) verslag, nota naar aanleiding van het verslag, nota van wijziging, memorie van antwoord, advies Raad van State, en de plenaire debatten erover"><input type="radio" name="mode" value="wetsbehandeling"> Wetsbehandeling</label>
+        <label title="Plenaire debatten (Handelingen)"><input type="radio" name="mode" value="debatten"> Debatten</label>
+      </div>
       <label for="q" class="sr-only">Kamervraag of steekwoorden</label>
       <textarea id="q" name="q" rows="4" placeholder="Bijv.: De leden van de JA21-fractie vragen wat de gevolgen van de carry-back zullen zijn in een brede vermogenswinstbelasting.&#10;&#10;Of steekwoorden: box 3 groene beleggingen"></textarea>
 
       <div class="search-row">
         <button type="submit" class="btn primary" id="search-btn">Zoeken</button>
-        <span class="hint">Ctrl + Enter om te zoeken · gebruik "aanhalingstekens" voor een vaste woordcombinatie</span>
+        <span class="hint">Ctrl + Enter om te zoeken · "aanhalingstekens" voor een vaste woordcombinatie · begin met <em>wetsbehandeling</em> of <em>kamerstuk</em> om direct in die stukken te zoeken</span>
       </div>
 
       <details class="filters" id="filters">
         <summary>Filters</summary>
         <div class="filter-grid">
-          <fieldset>
-            <legend>Soort stuk</legend>
-            <label><input type="checkbox" name="type" value="aanhangsel" checked> Antwoorden op Kamervragen</label>
-            <label><input type="checkbox" name="type" value="kamerstuk" checked> Kamerstukken (brieven, nota's, MvT, verslagen)</label>
-            <label><input type="checkbox" name="type" value="handelingen"> Handelingen (plenaire debatten)</label>
-          </fieldset>
-          <fieldset>
+          <fieldset class="wide">
             <legend>Onderwerp</legend>
             <select name="subject" id="subject">
-              <option value="belasting" selected>Financiën | Belasting</option>
+              <option value="av" selected>Arbeid en Vermogen</option>
+              <option value="belasting">Alle belastingen (Financiën | Belasting)</option>
               <option value="alles">Alle onderwerpen</option>
             </select>
+            <div id="themes-box">
+              <div class="themes-head small muted">Alleen stukken over (minstens één van) deze onderwerpen.
+                <button type="button" class="linkish" id="themes-all">alles aan</button> ·
+                <button type="button" class="linkish" id="themes-none">alles uit</button></div>
+              <div id="themes" class="themes"></div>
+            </div>
           </fieldset>
           <fieldset>
             <legend>Niveau 1: voorrang voor dossier</legend>

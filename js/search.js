@@ -5,6 +5,7 @@
 // dit bestand ook in Node getest kan worden.
 
 import { SYNONIEMEN } from "./synoniemen.js";
+import { termsOf } from "./onderwerpen.js";
 
 export const SRU_URL = "https://repository.overheid.nl/sru";
 const RARE_DF = 300; // termen die in maximaal zoveel stukken staan, halen we volledig op
@@ -17,10 +18,46 @@ export const DOC_TYPES = {
   handelingen: { label: "Handelingen (debatten)", cql: 'dt.type="Handelingen"' },
 };
 
+// Stukken van Arbeid en Vermogen staan niet alleen onder "Belasting": koopkracht
+// staat vaak onder Begroting, pensioen onder Sociale zekerheid enz.
+const AV_SUBJECTS = [
+  "Financiën | Belasting", "Financiën | Begroting", "Financiën | Inkomensbeleid",
+  "Sociale zekerheid | Ouderen", "Sociale zekerheid | Organisatie en beleid", "Werk | Arbeidsvoorwaarden",
+];
 export const SUBJECTS = {
+  av: { label: "Arbeid en Vermogen", cql: "(" + AV_SUBJECTS.map((s) => `dt.subject=="${s}"`).join(" OR ") + ")", themes: true },
   belasting: { label: "Financiën | Belasting", cql: 'dt.subject=="Financiën | Belasting"' },
   alles: { label: "Alle onderwerpen", cql: "" },
 };
+
+// Zoekmodi: welke soorten stukken. "Wetsbehandeling" = de stukken van een
+// wetsvoorstel (MvT, verslagen, nota's n.a.v. het verslag, nota's van wijziging,
+// memories van antwoord, advies Raad van State) en de plenaire debatten erover.
+const WET_TITLES = [
+  "memorie van toelichting", "nota n.a.v.", "nota naar aanleiding van het verslag", "nota naar aanleiding van het nader verslag",
+  "nota van wijziging", "memorie van antwoord", "voorlopig verslag", "eindverslag", "verslag (initiatief)wetsvoorstel",
+  "advies afdeling advisering raad van state", "voorstel van wet",
+];
+const titleOr = (ws) => "(" + ws.map((w) => `dt.title="${w}"`).join(" OR ") + ")";
+export const MODES = {
+  alles: { label: "Alles", types: ["aanhangsel", "kamerstuk"] },
+  kamervragen: { label: "Kamervragen", types: ["aanhangsel"] },
+  kamerstuk: { label: "Kamerstukken", types: ["kamerstuk"] },
+  wetsbehandeling: {
+    label: "Wetsbehandeling",
+    cql: `((${DOC_TYPES.kamerstuk.cql} AND ${titleOr(WET_TITLES)}) OR (${DOC_TYPES.handelingen.cql} AND ${titleOr(["wet", "wetsvoorstel", "belastingplan", "wijziging"])}))`,
+  },
+  debatten: { label: "Debatten", types: ["handelingen"] },
+};
+
+// Een zoekvraag die begint met "wetsbehandeling", "kamerstuk" enz. kiest die modus.
+export function parseMode(query) {
+  const m = /^\s*(wetsbehandeling(?:en)?|kamerstuk(?:ken)?|kamervragen|debat(?:ten)?)\b\s*[:\-–]?\s*/i.exec(query || "");
+  if (!m) return { mode: null, query };
+  const w = m[1].toLowerCase();
+  const mode = w.startsWith("wets") ? "wetsbehandeling" : w.startsWith("kamerstuk") ? "kamerstuk" : w.startsWith("debat") ? "debatten" : "kamervragen";
+  return { mode, query: query.slice(m[0].length) };
+}
 
 // ---------------------------------------------------------------------------
 // Tekstverwerking
@@ -161,14 +198,22 @@ export function variantsOf(t) {
 // SRU-zoekdienst
 // ---------------------------------------------------------------------------
 
-export function buildBaseQuery({ types = ["aanhangsel", "kamerstuk"], subject = "belasting", fromDate = "2018-01-01", toDate = "", dossiers = [] } = {}) {
+export function buildBaseQuery({ mode = "", types = ["aanhangsel", "kamerstuk"], subject = "belasting", themes = [], fromDate = "2018-01-01", toDate = "", dossiers = [] } = {}) {
   const parts = ["c.product-area==officielepublicaties"];
-  const typeCql = types.map((t) => DOC_TYPES[t]?.cql).filter(Boolean);
-  if (typeCql.length) parts.push("(" + typeCql.join(" OR ") + ")");
+  if (MODES[mode]?.cql) {
+    parts.push(MODES[mode].cql);
+  } else {
+    const typeCql = (MODES[mode]?.types || types).map((t) => DOC_TYPES[t]?.cql).filter(Boolean);
+    if (typeCql.length) parts.push("(" + typeCql.join(" OR ") + ")");
+  }
   const subj = SUBJECTS[subject]?.cql;
   // Recente, nog "onopgemaakte" stukken hebben nog geen onderwerp-label; die
   // nemen we altijd mee (de zoektermen filteren ze verder).
   if (subj) parts.push(`(${subj} OR w.documentstatus=="Onopgemaakt")`);
+  // Arbeid en Vermogen: het stuk moet over minstens één van de onderwerpen gaan.
+  if (SUBJECTS[subject]?.themes) {
+    parts.push("(" + termsOf(themes).map((t) => `cql.textAndIndexes="${t}"`).join(" OR ") + ")");
+  }
   const dos = dossiers.map((d) => String(d).replace(/\D/g, "")).filter(Boolean);
   if (dos.length) parts.push("(" + dos.map((d) => `w.dossiernummer==${d}`).join(" OR ") + ")");
   if (fromDate) parts.push(`dt.date>=${fromDate}`);
@@ -181,11 +226,11 @@ function termCql(t) {
   return vs.length === 1 ? vs[0] : "(" + vs.join(" OR ") + ")";
 }
 
-async function fetchOnce(fetchFn, url, timeout = TIMEOUT_MS) {
+async function fetchOnce(fetchFn, url, timeout = TIMEOUT_MS, init = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const res = await fetchFn(url, { signal: ctrl.signal });
+    const res = await fetchFn(url, { ...init, signal: ctrl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res;
   } finally {
@@ -195,13 +240,13 @@ async function fetchOnce(fetchFn, url, timeout = TIMEOUT_MS) {
 
 // Eén keer opnieuw proberen bij een haperende verbinding. Na een time-out niet
 // opnieuw proberen: dan reageert de server niet en kost wachten alleen tijd.
-async function fetchWithTimeout(fetchFn, url, timeout = TIMEOUT_MS) {
+async function fetchWithTimeout(fetchFn, url, timeout = TIMEOUT_MS, init = {}) {
   try {
-    return await fetchOnce(fetchFn, url, timeout);
+    return await fetchOnce(fetchFn, url, timeout, init);
   } catch (e) {
     if (e.name === "AbortError") throw e;
     await new Promise((r) => setTimeout(r, 800));
-    return fetchOnce(fetchFn, url, timeout);
+    return fetchOnce(fetchFn, url, timeout, init);
   }
 }
 
@@ -212,7 +257,12 @@ async function sru(fetchFn, query, maximumRecords = 0, startRecord = 1) {
     startRecord: String(startRecord),
     httpAccept: "application/json",
   });
-  const res = await fetchWithTimeout(fetchFn, `${SRU_URL}?${params}`);
+  // Lange zoekopdrachten (bijv. met alle A&V-onderwerpen) passen niet in een
+  // webadres; die sturen we als formulier (POST).
+  const url = `${SRU_URL}?${params}`;
+  const res = url.length > 1800
+    ? await fetchWithTimeout(fetchFn, SRU_URL, TIMEOUT_MS, { method: "POST", body: params })
+    : await fetchWithTimeout(fetchFn, url);
   if (!res.ok) throw new Error(`Zoekdienst gaf fout ${res.status}`);
   const data = await res.json();
   const r = data.searchRetrieveResponse || {};

@@ -1,4 +1,5 @@
-import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS } from "./search.js";
+import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, parseMode, MODES } from "./search.js";
+import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js";
 import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js";
 
 // pdf.js wordt pas geladen als er een PDF gelezen moet worden.
@@ -20,7 +21,7 @@ const els = {
   copyFixed: $("#copy-fixed"), fractie: $("#fractie"), fixed: $("#prompt-fixed"), share: $("#share-settings"),
   template: $("#prompt-template"), savePrompt: $("#save-prompt"), resetPrompt: $("#reset-prompt"), level1: $("#level1"),
   docs: $("#docs"), docCount: $("#doc-count"), docList: $("#doc-list"), toast: $("#toast"),
-  subject: $("#subject"), from: $("#from"), to: $("#to"), dossier: $("#dossier"),
+  subject: $("#subject"), themes: $("#themes"), themesBox: $("#themes-box"), from: $("#from"), to: $("#to"), dossier: $("#dossier"),
   toolbar: $("#toolbar"), sort: $("#sort"), onlyQa: $("#only-qa"), onlyRecent: $("#only-recent"), shown: $("#shown"),
 };
 
@@ -117,7 +118,12 @@ function typeLabel(doc) {
   if (/Aanhangsel/.test(doc.type)) return { text: "Antwoord Kamervragen", cls: "answer" };
   if (/Handelingen/.test(doc.type)) return { text: "Debat", cls: "" };
   if (/^Verslag \(initiatief\)wetsvoorstel/.test(doc.subtype || "")) return { text: "Verslag (alleen vragen)", cls: "" };
-  const sub = doc.subtype && doc.subtype !== "Overig" ? doc.subtype.replace(/\s*\(nader\/[^)]*\)/, "").replace("n.a.v.", "naar aanleiding van") : "Kamerstuk";
+  let sub = doc.subtype && !/^Overig/.test(doc.subtype) ? doc.subtype.replace(/\s*\(nader\/[^)]*\)/, "").replace("n.a.v.", "naar aanleiding van") : "";
+  // Bij "Overig" (vaak Eerste Kamer) staat de soort stuk in de titel, bijv. "Memorie van antwoord".
+  if (!sub) {
+    const part = doc.title.split(/\s*;\s*/)[1] || "";
+    sub = part && part.length < 50 && !/^(Brief|Overig)/i.test(part) ? part : "Kamerstuk";
+  }
   return { text: sub, cls: "" };
 }
 
@@ -197,24 +203,43 @@ const parseDossiers = (v) => (v || "").split(/[\s,;]+/).map((x) => x.replace(/\D
 // Zoeken
 // ---------------------------------------------------------------------------
 
+const currentMode = () => document.querySelector('input[name="mode"]:checked')?.value || "alles";
+function setMode(mode) {
+  const r = document.querySelector(`input[name="mode"][value="${mode}"]`);
+  if (r) r.checked = true;
+}
+const checkedThemes = () => [...els.themes.querySelectorAll("input:checked")].map((i) => i.value);
+
 function currentOptions() {
-  const types = [...document.querySelectorAll('input[name="type"]:checked')].map((i) => i.value);
   const dossiers = els.dossier.value.split(/[\s,;]+/).filter(Boolean);
-  return { types, subject: els.subject.value, fromDate: els.from.value, toDate: els.to.value, dossiers };
+  const th = checkedThemes();
+  // Alle onderwerpen aangevinkt = geen beperking binnen A&V (lijst leeg laten).
+  const themes = th.length === ONDERWERPEN.length ? [] : th;
+  return { mode: currentMode(), subject: els.subject.value, themes, fromDate: els.from.value, toDate: els.to.value, dossiers };
 }
 
 async function runSearch({ query, terms } = {}) {
   query = (query ?? els.q.value).trim();
+  // "wetsbehandeling …" of "kamerstuk …" aan het begin kiest die zoekmodus.
+  const pm = parseMode(query);
+  if (pm.mode) {
+    setMode(pm.mode);
+    query = pm.query.trim();
+    if (els.q.value.trim().startsWith(pm.query.trim()) === false) els.q.value = query;
+  }
   if (!query && !terms?.length) { els.q.focus(); return; }
   const opts = currentOptions();
-  if (!opts.types.length) { setStatus("Kies minimaal één soort stuk bij de filters.", { error: true }); return; }
+  if (opts.subject === "av" && !checkedThemes().length) {
+    setStatus("Vink bij Filters minimaal één onderwerp aan.", { error: true });
+    return;
+  }
 
   state = { query, terms: [], passages: [], selected: new Set() };
   els.fractie.value = extractFractie(query);
   els.btn.disabled = true;
   els.results.innerHTML = "";
   els.docs.hidden = true;
-  updateUrl(query);
+  updateUrl(query, opts.mode);
   const t0 = performance.now();
   try {
     const level1 = parseDossiers(els.level1.value);
@@ -265,10 +290,11 @@ async function runSearch({ query, terms } = {}) {
   }
 }
 
-function updateUrl(query) {
+function updateUrl(query, mode) {
   try {
     const u = new URL(location.href);
     u.searchParams.set("q", query);
+    if (mode && mode !== "alles") u.searchParams.set("in", mode); else u.searchParams.delete("in");
     history.replaceState(null, "", u);
   } catch { /* negeren */ }
 }
@@ -344,6 +370,7 @@ function renderResults() {
         ${d.unformatted ? `<span class="badge new" title="Dit stuk is recent gepubliceerd en nog niet definitief opgemaakt. De tekst komt uit de PDF.">Nieuw · nog niet opgemaakt</span>` : ""}
         ${old ? `<span class="badge old" title="Controleer of dit nog de actuele lijn is">Ouder dan 2 jaar</span>` : ""}
         ${d.indiener && /Aanhangsel/.test(d.type) ? `<span>Vragensteller: ${esc(d.indiener)}</span>` : ""}
+        ${themeBadges(p)}
       </div>
       <h3><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(niceTitle(d))}</a></h3>
       <div class="ref">${esc(citation(d))}${p.page ? ` · <span class="page">blz. ${p.page}</span>` : ""}</div>
@@ -362,6 +389,12 @@ function renderResults() {
     </article>`;
   }).join("");
   updateSelection();
+}
+
+// Labels met de A&V-onderwerpen waar de passage over gaat (max. 3).
+function themeBadges(p) {
+  p.themes ??= detectOnderwerpen(`${p.heading || ""} ${p.question} ${p.answer}`).slice(0, 3);
+  return p.themes.map((o) => `<span class="badge theme">${esc(o.label)}</span>`).join("");
 }
 
 // Als de teksten niet op te halen zijn: toon de gevonden stukken als lijst met links.
@@ -503,6 +536,10 @@ async function copyText(text, msg) {
 // ---------------------------------------------------------------------------
 
 els.form.addEventListener("submit", (e) => { e.preventDefault(); runSearch(); });
+// Andere zoekmodus gekozen na een zoekopdracht: meteen opnieuw zoeken.
+document.querySelectorAll('input[name="mode"]').forEach((r) => r.addEventListener("change", () => {
+  if (state.query && els.q.value.trim()) runSearch();
+}));
 els.q.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSearch(); }
 });
@@ -570,6 +607,24 @@ els.copyFixed.addEventListener("click", () => copyText(els.fixed.value || DEFAUL
 els.fixed.value = store.get("kz-prompt-a", DEFAULT_FIXED);
 els.template.value = store.get("kz-prompt-b", DEFAULT_PROMPT);
 els.level1.value = store.get("kz-level1", "");
+
+// Onderwerpen (A&V): aanvinklijst, onthouden in deze browser.
+function renderThemes(checked) {
+  els.themes.innerHTML = ONDERWERPEN.map((o) => `<label title="${esc(o.terms.join(", "))}">
+    <input type="checkbox" value="${esc(o.id)}" ${!checked || checked.includes(o.id) ? "checked" : ""}> ${esc(o.label)}</label>`).join("");
+}
+const saveThemes = () => { store.set("kz-themes", JSON.stringify(checkedThemes())); store.set("kz-subject", els.subject.value); };
+const syncThemesBox = () => { els.themesBox.hidden = els.subject.value !== "av"; };
+let storedThemes = null;
+try { storedThemes = JSON.parse(store.get("kz-themes", "null")); } catch { /* standaard: alles */ }
+renderThemes(Array.isArray(storedThemes) ? storedThemes : null);
+els.subject.value = store.get("kz-subject", "av") || "av";
+if (!els.subject.value) els.subject.value = "av";
+syncThemesBox();
+els.themes.addEventListener("change", saveThemes);
+els.subject.addEventListener("change", () => { syncThemesBox(); saveThemes(); });
+$("#themes-all").addEventListener("click", () => { renderThemes(null); saveThemes(); });
+$("#themes-none").addEventListener("click", () => { renderThemes([]); saveThemes(); });
 els.level1.addEventListener("change", () => store.set("kz-level1", els.level1.value.trim()));
 const saveSettings = () => {
   store.set("kz-prompt-a", els.fixed.value);
@@ -584,7 +639,7 @@ els.resetPrompt.addEventListener("click", () => {
 });
 els.share.addEventListener("click", async () => {
   saveSettings();
-  const packed = await packSettings({ a: els.fixed.value, b: els.template.value, l1: els.level1.value.trim() });
+  const packed = await packSettings({ a: els.fixed.value, b: els.template.value, l1: els.level1.value.trim(), s: els.subject.value, th: checkedThemes() });
   const url = `${location.origin}${location.pathname}#instellingen=${packed}`;
   copyText(url, "Link met instellingen gekopieerd – stuur hem naar je collega's");
 });
@@ -599,6 +654,10 @@ els.share.addEventListener("click", async () => {
       if (st.a) els.fixed.value = st.a;
       if (st.b) els.template.value = st.b;
       if (typeof st.l1 === "string") els.level1.value = st.l1;
+      if (st.s && els.subject.querySelector(`option[value="${st.s}"]`)) els.subject.value = st.s;
+      if (Array.isArray(st.th)) renderThemes(st.th);
+      syncThemesBox();
+      saveThemes();
       saveSettings();
       toast("Instellingen overgenomen");
     }
@@ -613,11 +672,13 @@ const VOORBEELDEN = [
   "De leden van de JA21-fractie vragen wat de eventuele gevolgen van de carry-back zullen zijn in een brede vermogenswinstbelasting.",
   "gegevenslevering banken 2028",
   "box 3 groene beleggingen",
+  "wetsbehandeling carry-back vermogenswinstbelasting",
   "Waarom zijn cryptoactiva niet opgenomen in de vermogenswinstbelasting?",
 ];
 function renderEmpty() {
   els.results.innerHTML = `<div class="empty">
-    <strong>Tip:</strong> plak de volledige Kamervraag. De zoeker haalt zelf de belangrijke woorden eruit, zoekt ook op synoniemen
+    <strong>Tip:</strong> plak de volledige Kamervraag. Kies bovenaan waarin je zoekt, of begin je zoekvraag met
+    <em>wetsbehandeling</em> of <em>kamerstuk</em> (bijv. "wetsbehandeling carry-back vermogenswinstbelasting"). De zoeker haalt zelf de belangrijke woorden eruit, zoekt ook op synoniemen
     (bijv. crypto ↔ cryptovaluta) en laat per document de best passende vraag-en-antwoordpassages zien.
     <div class="examples">${VOORBEELDEN.map((v) => `<button type="button" class="btn">${esc(v.length > 60 ? v.slice(0, 57) + "…" : v)}</button>`).join("")}</div>
   </div>`;
@@ -626,5 +687,7 @@ function renderEmpty() {
 }
 
 // Zoekvraag uit de link (gedeelde links werken zo direct).
-const initial = new URLSearchParams(location.search).get("q");
+const params = new URLSearchParams(location.search);
+const initial = params.get("q");
+if (MODES[params.get("in")]) setMode(params.get("in"));
 if (initial) { els.q.value = initial; runSearch({ query: initial }); } else { renderEmpty(); }
