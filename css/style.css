@@ -266,3 +266,5 @@ fieldset.wide { grid-column: 1 / -1; }
 .tz-list li { border-top: 1px solid var(--line); padding: 10px 0; }
 .tz-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: .82rem; color: var(--muted); }
 .tz-text { margin: 6px 0 4px; font-size: .93rem; }
+.dl-formats { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 2px 0; color: var(--muted); }
+.dl-formats label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }

@@ -3,7 +3,7 @@
 // Financiën. Toezeggingen in de Eerste Kamer staan hier niet in; die staan in
 // het toezeggingenregister op eerstekamer.nl.
 
-import { variantsOf, termHits } from "./search.js?v=20261210f";
+import { variantsOf, termHits } from "./search.js?v=20261210g";
 
 const API = "https://gegevensmagazijn.tweedekamer.nl/OData/v4/2.0/Toezegging";
 
