@@ -6,7 +6,7 @@
   <title>Is mijn vraag al gesteld?</title>
   <meta name="description" content="Zoek in eerdere antwoorden op Kamervragen, Kamerstukken en wetsbehandelingen over Arbeid en Vermogen.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231f3a68'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='white' font-family='Georgia,serif' font-weight='700'>?</text></svg>">
-  <link rel="stylesheet" href="css/style.css?v=20261210d">
+  <link rel="stylesheet" href="css/style.css?v=20261210e">
 </head>
 <body>
   <header class="site-header">
@@ -97,6 +97,9 @@
               <option value="relevance">Meest relevant</option>
               <option value="date">Nieuwste eerst</option>
             </select>
+          </label>
+          <label>Soort stuk:
+            <select id="kind-filter"><option value="">Alle soorten</option></select>
           </label>
           <label><input type="checkbox" id="only-qa"> Alleen vraag + antwoord</label>
           <label><input type="checkbox" id="only-recent"> Alleen laatste 2 jaar</label>
@@ -201,6 +204,6 @@
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="js/app.js?v=20261210c"></script>
+  <script type="module" src="js/app.js?v=20261210e"></script>
 </body>
 </html>

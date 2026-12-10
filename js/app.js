@@ -1,9 +1,9 @@
-import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261210c";
-import { makeCache } from "./cache.js?v=20261210c";
-import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261210c";
-import { initNotes } from "./notities.js?v=20261210c";
-import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210c";
-import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210c";
+import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261210e";
+import { makeCache } from "./cache.js?v=20261210e";
+import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261210e";
+import { initNotes } from "./notities.js?v=20261210e";
+import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210e";
+import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210e";
 
 // pdf.js wordt pas geladen als er een PDF gelezen moet worden.
 let pdfjsPromise = null;
@@ -29,7 +29,7 @@ const els = {
   template: $("#prompt-template"), savePrompt: $("#save-prompt"), resetPrompt: $("#reset-prompt"), level1: $("#level1"),
   docs: $("#docs"), docCount: $("#doc-count"), docList: $("#doc-list"), toast: $("#toast"),
   subject: $("#subject"), themes: $("#themes"), themesBox: $("#themes-box"), from: $("#from"), to: $("#to"), dossier: $("#dossier"),
-  toolbar: $("#toolbar"), sort: $("#sort"), onlyQa: $("#only-qa"), onlyRecent: $("#only-recent"), onlyTz: $("#only-tz"), shown: $("#shown"),
+  toolbar: $("#toolbar"), sort: $("#sort"), onlyQa: $("#only-qa"), onlyRecent: $("#only-recent"), onlyTz: $("#only-tz"), kindFilter: $("#kind-filter"), shown: $("#shown"),
   debates: $("#with-debates"), tzPanel: $("#tz-panel"), tzList: $("#tz-list"), tzCount: $("#tz-count"), tzMore: $("#tz-more"),
 };
 
@@ -193,6 +193,40 @@ function typeLabel(doc) {
   return { text: sub, cls: "" };
 }
 
+// Soort stuk, voor de keuzelijst boven de resultaten. De volgorde telt: de
+// eerste categorie die past, wordt gekozen.
+const CATEGORIES = [
+  ["kv", "Antwoorden op Kamervragen", (d) => /Aanhangsel/.test(d.type)],
+  ["debat", "Debatten", (d) => /^Handeling/.test(d.type)],
+  ["motie", "Moties", (d) => isMotie(d)],
+  ["vragen", "Verslagen met alleen vragen", (d) => isQuestionsOnly(d)],
+  ["mvt", "Memorie van toelichting", (d, k) => /memorie van toelichting/i.test(k)],
+  ["nota", "Nota naar aanleiding van het verslag", (d, k) => /nota naar aanleiding van het/i.test(k)],
+  ["mva", "Memorie van antwoord", (d, k) => /memorie van antwoord/i.test(k)],
+  ["nvw", "Nota van wijziging", (d, k) => /nota van wijziging/i.test(k)],
+  ["lijst", "Lijsten van vragen en antwoorden", (d, k) => /lijst van vragen en antwoorden/i.test(k)],
+  ["overleg", "Verslagen van overleggen", (d, k) => /verslag van (een|het) [\w ]*(overleg|debat)/i.test(k)],
+  ["brief", "Brieven", (d, k) => /\bbrief\b/i.test(k)],
+  ["overig", "Overige stukken", () => true],
+];
+function categoryOf(doc) {
+  if (!doc._cat) {
+    const k = `${typeLabel(doc).text} | ${(doc.title || "").split(/\s*;\s*/).slice(1, 3).join(" | ")} | ${doc.subtype || ""}`;
+    doc._cat = CATEGORIES.find(([, , test]) => test(doc, k))[0];
+  }
+  return doc._cat;
+}
+// Keuzelijst vullen met de soorten die in de resultaten voorkomen, met aantallen.
+function renderKindOptions() {
+  const counts = new Map();
+  for (const p of state.passages) counts.set(categoryOf(p.doc), (counts.get(categoryOf(p.doc)) || 0) + 1);
+  const cur = els.kindFilter.value;
+  els.kindFilter.innerHTML = `<option value="">Alle soorten (${state.passages.length})</option>` + CATEGORIES
+    .filter(([id]) => counts.has(id))
+    .map(([id, label]) => `<option value="${id}">${esc(label)} (${counts.get(id)})</option>`).join("");
+  els.kindFilter.value = counts.has(cur) ? cur : "";
+}
+
 function isMotie(doc) {
   return /^Motie/i.test(doc.subtype || "") || /;\s*Motie\b/i.test(doc.title || "");
 }
@@ -296,6 +330,7 @@ async function runSearch({ query, terms } = {}) {
   // Dezelfde vraag opnieuw zoeken (bijv. met andere termen): zelfde notitie houden.
   const noteId = state.query === query ? state.noteId : null;
   state = { query, terms: [], passages: [], selected: new Set(), partial: false, noteId, tz: [] };
+  els.kindFilter.value = ""; // nieuwe zoekopdracht: weer alle soorten
   els.tzPanel.hidden = true;
   // pdf.js alvast laden: recente stukken zijn PDF's, en zo staat de lezer klaar
   // als de eerste documenten binnenkomen.
@@ -432,6 +467,7 @@ function visiblePassages() {
   if (els.onlyQa.checked) list = list.filter(({ p }) => p.question && p.answer);
   if (els.onlyRecent.checked) list = list.filter(({ p }) => ageDays(p.doc.date) <= OLD_DAYS);
   if (els.onlyTz.checked) list = list.filter(({ p }) => tzKind(p) || isMotie(p.doc));
+  if (els.kindFilter.value) list = list.filter(({ p }) => categoryOf(p.doc) === els.kindFilter.value);
   if (els.sort.value === "date") list.sort((a, b) => (b.p.level1 - a.p.level1) || b.p.doc.date.localeCompare(a.p.doc.date) || b.p.score - a.p.score);
   return list;
 }
@@ -459,6 +495,7 @@ function renderResults() {
   const hl = highlighter(state.terms.filter((t) => t.df > 0));
   els.concept.hidden = state.passages.length === 0;
   els.toolbar.hidden = state.passages.length === 0;
+  renderKindOptions();
   const list = visiblePassages();
   const newest = newestPerDossier();
   els.shown.textContent = list.length === state.passages.length ? "" : `${list.length} van ${state.passages.length} getoond`;
@@ -731,7 +768,7 @@ els.results.addEventListener("change", (e) => {
   updateSelection();
 });
 
-for (const el of [els.sort, els.onlyQa, els.onlyRecent, els.onlyTz]) el.addEventListener("change", renderResults);
+for (const el of [els.sort, els.onlyQa, els.onlyRecent, els.onlyTz, els.kindFilter]) el.addEventListener("change", renderResults);
 
 els.copy.addEventListener("click", async () => {
   els.copy.disabled = true;
