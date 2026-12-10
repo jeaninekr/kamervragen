@@ -1,7 +1,9 @@
-import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly } from "./search.js?v=20261210";
-import { initNotes } from "./notities.js?v=20261210";
-import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210";
-import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210";
+import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261210b";
+import { makeCache } from "./cache.js?v=20261210b";
+import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261210b";
+import { initNotes } from "./notities.js?v=20261210b";
+import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210b";
+import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210b";
 
 // pdf.js wordt pas geladen als er een PDF gelezen moet worden.
 let pdfjsPromise = null;
@@ -14,6 +16,10 @@ function loadPdfjs() {
 }
 const pdfToText = async (data) => pdfToParagraphs(data, await loadPdfjs());
 
+// Geheugen in de browser: opgehaalde stukken en paginateksten (zie js/cache.js).
+const docCache = makeCache("docs");
+const pagesCache = makeCache("pages");
+
 const $ = (s) => document.querySelector(s);
 const els = {
   form: $("#search-form"), q: $("#q"), btn: $("#search-btn"), status: $("#status"),
@@ -23,7 +29,8 @@ const els = {
   template: $("#prompt-template"), savePrompt: $("#save-prompt"), resetPrompt: $("#reset-prompt"), level1: $("#level1"),
   docs: $("#docs"), docCount: $("#doc-count"), docList: $("#doc-list"), toast: $("#toast"),
   subject: $("#subject"), themes: $("#themes"), themesBox: $("#themes-box"), from: $("#from"), to: $("#to"), dossier: $("#dossier"),
-  toolbar: $("#toolbar"), sort: $("#sort"), onlyQa: $("#only-qa"), onlyRecent: $("#only-recent"), shown: $("#shown"),
+  toolbar: $("#toolbar"), sort: $("#sort"), onlyQa: $("#only-qa"), onlyRecent: $("#only-recent"), onlyTz: $("#only-tz"), shown: $("#shown"),
+  debates: $("#with-debates"), tzPanel: $("#tz-panel"), tzList: $("#tz-list"), tzCount: $("#tz-count"), tzMore: $("#tz-more"),
 };
 
 const DEFAULT_FIXED = `Je bent een ervaren beleidsmedewerker bij het ministerie van Financiën, Directoraat-Generaal Fiscale Zaken. Je stelt CONCEPTantwoorden op voor Kamervragen. Een medewerker controleert elk antwoord.
@@ -174,7 +181,8 @@ export function citation(doc) {
 
 function typeLabel(doc) {
   if (/Aanhangsel/.test(doc.type)) return { text: "Antwoord Kamervragen", cls: "answer" };
-  if (/Handelingen/.test(doc.type)) return { text: "Debat", cls: "" };
+  if (/^Handeling/.test(doc.type)) return { text: /^h-ek-/.test(doc.id) ? "Debat Eerste Kamer" : "Debat Tweede Kamer", cls: "debate" };
+  if (isMotie(doc)) return { text: "Motie", cls: "motie" };
   if (isQuestionsOnly(doc)) return { text: "Verslag (alleen vragen)", cls: "" };
   let sub = doc.subtype && !/^Overig/.test(doc.subtype) ? doc.subtype.replace(/\s*\(nader\/[^)]*\)/, "").replace("n.a.v.", "naar aanleiding van") : "";
   // Bij "Overig" (vaak Eerste Kamer) staat de soort stuk in de titel, bijv. "Memorie van antwoord".
@@ -183,6 +191,10 @@ function typeLabel(doc) {
     sub = part && part.length < 50 && !/^(Brief|Overig)/i.test(part) ? part : "Kamerstuk";
   }
   return { text: sub, cls: "" };
+}
+
+function isMotie(doc) {
+  return /^Motie/i.test(doc.subtype || "") || /;\s*Motie\b/i.test(doc.title || "");
 }
 
 // Toon van een lange Kamerstuk-titel alleen het informatieve deel.
@@ -268,7 +280,8 @@ function currentOptions() {
   const th = checkedThemes();
   // Alle onderwerpen aangevinkt = geen beperking binnen A&V (lijst leeg laten).
   const themes = th.length === ONDERWERPEN.length ? [] : th;
-  return { mode: "alles", subject: els.subject.value, themes, fromDate: els.from.value, toDate: els.to.value, dossiers };
+  const types = ["aanhangsel", "kamerstuk", ...(els.debates.checked ? ["handelingen"] : [])];
+  return { types, subject: els.subject.value, themes, fromDate: els.from.value, toDate: els.to.value, dossiers };
 }
 
 async function runSearch({ query, terms } = {}) {
@@ -282,7 +295,8 @@ async function runSearch({ query, terms } = {}) {
 
   // Dezelfde vraag opnieuw zoeken (bijv. met andere termen): zelfde notitie houden.
   const noteId = state.query === query ? state.noteId : null;
-  state = { query, terms: [], passages: [], selected: new Set(), partial: false, noteId };
+  state = { query, terms: [], passages: [], selected: new Set(), partial: false, noteId, tz: [] };
+  els.tzPanel.hidden = true;
   // pdf.js alvast laden: recente stukken zijn PDF's, en zo staat de lezer klaar
   // als de eerste documenten binnenkomen.
   loadPdfjs().catch(() => {});
@@ -294,7 +308,7 @@ async function runSearch({ query, terms } = {}) {
   const t0 = performance.now();
   try {
     const level1 = parseDossiers(els.level1.value);
-    const searchOpts = { ...opts, terms, pdfToText };
+    const searchOpts = { ...opts, terms, pdfToText, docCache };
     // Tussentijdse resultaten tonen zodra de eerste documenten binnen zijn.
     let res1 = null, latest = null, finished = false, docsDone = 0, docsTotal = 0;
     const partialStatus = () => setStatus(`Eerste resultaten staan hieronder. Nog bezig: ${docsDone} van ${docsTotal} documenten gelezen…`, { busy: true });
@@ -332,6 +346,7 @@ async function runSearch({ query, terms } = {}) {
     state.passages = merged;
     renderTerms();
     renderDocs(res.candidates);
+    loadToezeggingen(res.terms, query);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     if (res.docsUnavailable && !merged.length) {
       renderFallback(res.candidates);
@@ -404,6 +419,7 @@ function visiblePassages() {
   let list = state.passages.map((p, i) => ({ p, i }));
   if (els.onlyQa.checked) list = list.filter(({ p }) => p.question && p.answer);
   if (els.onlyRecent.checked) list = list.filter(({ p }) => ageDays(p.doc.date) <= OLD_DAYS);
+  if (els.onlyTz.checked) list = list.filter(({ p }) => tzKind(p) || isMotie(p.doc));
   if (els.sort.value === "date") list.sort((a, b) => (b.p.level1 - a.p.level1) || b.p.doc.date.localeCompare(a.p.doc.date) || b.p.score - a.p.score);
   return list;
 }
@@ -460,6 +476,7 @@ function renderResults() {
         ${d.unformatted ? `<span class="badge new" title="Dit stuk is recent gepubliceerd en nog niet definitief opgemaakt. De tekst komt uit de PDF.">Nieuw · nog niet opgemaakt</span>` : ""}
         ${old ? `<span class="badge old" title="Controleer of dit nog de actuele lijn is">Ouder dan 2 jaar</span>` : ""}
         ${d.indiener && /Aanhangsel/.test(d.type) ? `<span>Vragensteller: ${esc(d.indiener)}</span>` : ""}
+        ${tzBadge(p)}
         ${themeBadges(p)}
       </div>
       <h3><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(niceTitle(d))}</a></h3>
@@ -480,6 +497,19 @@ function renderResults() {
     </article>`;
   }).join("");
   updateSelection();
+}
+
+// Toezegging in de passage? "gedaan": het kabinet doet of noemt een toezegging;
+// "gevraagd": een Kamerlid vraagt erom.
+function tzKind(p) {
+  if (p.tzKind === undefined) p.tzKind = toezeggingSoort(p);
+  return p.tzKind;
+}
+function tzBadge(p) {
+  const k = tzKind(p);
+  if (k === "gedaan") return `<span class="badge tz" title="In deze passage wordt een toezegging gedaan of genoemd. Controleer de stand in het toezeggingenregister.">Toezegging</span>`;
+  if (k === "gevraagd") return `<span class="badge tz-ask" title="Een Kamerlid vraagt hier om een toezegging.">Vraagt om toezegging</span>`;
+  return "";
 }
 
 // Labels met de A&V-onderwerpen waar de passage over gaat (max. 3).
@@ -542,7 +572,9 @@ function sourceBlock(p, n) {
   const page = p.page ? `blz. ${p.page}` : p.pageUnknown ? "paginanummer niet gevonden, controleer in het document" : "";
   return [
     `[${n}] ${level}${citation(d)} – ${niceTitle(d)} (${fmtDate(d.date)})${page ? ", " + page : ""}`,
-    `Gericht aan: ${addressedTo(d)}${p.heading && !/^Vraag/.test(p.heading) ? ` · Paragraaf: ${p.heading}` : ""}`,
+    /^Handeling/.test(d.type)
+      ? `Plenair debat in de ${addressedTo(d)}${p.heading ? ` · Spreker: ${p.heading}` : ""}`
+      : `Gericht aan: ${addressedTo(d)}${p.heading && !/^Vraag/.test(p.heading) ? ` · Paragraaf: ${p.heading}` : ""}`,
     `Link: ${d.url}`,
     passageText(p),
   ].join("\n");
@@ -554,13 +586,18 @@ async function addPageNumbers(passages) {
   const todo = passages.filter((p) => !p.page && !p.pageUnknown && p.doc.pdfUrl);
   if (!todo.length) return;
   setStatus("Paginanummers opzoeken in de PDF…", { busy: true });
-  const pdfjs = await loadPdfjs();
+  const pdfjs = await loadPdfjs().catch(() => null);
   await Promise.all([...new Set(todo.map((p) => p.doc))].map(async (doc) => {
     if (!pageCache.has(doc.id)) {
-      pageCache.set(doc.id, fetch(doc.pdfUrl)
-        .then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
-        .then((b) => pdfPageTexts(new Uint8Array(b), pdfjs))
-        .catch(() => null));
+      pageCache.set(doc.id, (async () => {
+        const saved = await pagesCache.get(doc.pdfUrl);
+        if (saved) return saved;
+        const r = await fetch(doc.pdfUrl);
+        if (!r.ok) throw new Error(r.status);
+        const pages = await pdfPageTexts(new Uint8Array(await r.arrayBuffer()), pdfjs);
+        pagesCache.set(doc.pdfUrl, pages);
+        return pages;
+      })().catch(() => null));
     }
   }));
   for (const p of todo) {
@@ -682,7 +719,7 @@ els.results.addEventListener("change", (e) => {
   updateSelection();
 });
 
-for (const el of [els.sort, els.onlyQa, els.onlyRecent]) el.addEventListener("change", renderResults);
+for (const el of [els.sort, els.onlyQa, els.onlyRecent, els.onlyTz]) el.addEventListener("change", renderResults);
 
 els.copy.addEventListener("click", async () => {
   els.copy.disabled = true;
@@ -715,6 +752,8 @@ document.querySelectorAll('input[name="kind"]').forEach((r) => r.addEventListene
 }));
 showKind();
 els.level1.value = store.get("kz-level1", "");
+els.debates.checked = store.get("kz-debates", "") === "1";
+els.debates.addEventListener("change", () => store.set("kz-debates", els.debates.checked ? "1" : ""));
 
 // Onderwerpen (A&V): aanvinklijst, onthouden in deze browser.
 function renderThemes(checked) {
@@ -779,6 +818,48 @@ els.share.addEventListener("click", async () => {
 })();
 
 // ---------------------------------------------------------------------------
+// Toezeggingen in de Tweede Kamer (open data Tweede Kamer)
+// ---------------------------------------------------------------------------
+
+async function loadToezeggingen(terms, query) {
+  try {
+    const list = await zoekToezeggingen(terms);
+    if (state.query !== query) return; // intussen een nieuwe zoekopdracht
+    state.tz = list;
+    renderToezeggingen(false);
+  } catch {
+    els.tzPanel.hidden = true; // niet bereikbaar: dan geen blok
+  }
+}
+function renderToezeggingen(all) {
+  const list = state.tz || [];
+  els.tzPanel.hidden = !list.length;
+  if (!list.length) return;
+  els.tzCount.textContent = `(${list.length})`;
+  const hl = highlighter(state.terms.filter((t) => t.df > 0));
+  els.tzList.innerHTML = (all ? list : list.slice(0, 4)).map((t, i) => `<li>
+      <div class="tz-meta">
+        <span class="badge ${t.status === "Openstaand" ? "tz-open" : "tz-done"}">${esc(t.status || "Onbekend")}</span>
+        <span>${esc(fmtDate(t.datum))}</span>
+        <span>${esc(t.wie)}</span>
+        <a href="${esc(toezeggingUrl(t.nummer))}" target="_blank" rel="noopener">${esc(t.nummer)} ↗</a>
+      </div>
+      <div class="tz-text">${hl(t.tekst)}</div>
+      <button type="button" class="linkish tz-note" data-i="${i}">Zet in notitie</button>
+    </li>`).join("");
+  els.tzMore.hidden = all || list.length <= 4;
+  els.tzMore.textContent = `Toon alle ${list.length}`;
+}
+els.tzMore.addEventListener("click", () => renderToezeggingen(true));
+els.tzList.addEventListener("click", (e) => {
+  const b = e.target.closest(".tz-note");
+  if (!b) return;
+  const t = state.tz[+b.dataset.i];
+  const text = `Toezegging Tweede Kamer ${t.nummer} (${t.status}, ${fmtDate(t.datum)}, ${t.wie}):\n${t.tekst}\nLink: ${toezeggingUrl(t.nummer)}`;
+  addToNote([{ text, key: t.nummer }]);
+});
+
+// ---------------------------------------------------------------------------
 // Tabbladen en notities
 // ---------------------------------------------------------------------------
 
@@ -829,13 +910,13 @@ async function passagesToNote(ps, { openTab = false } = {}) {
   if (ps.length) {
     try { await addPageNumbers(ps); } catch { /* zonder paginanummers verder */ }
   }
+  addToNote(ps.map((p) => ({ text: noteSource(p), key: passageText(p).slice(0, 80) })), { openTab });
+}
+function addToNote(items, { openTab = false } = {}) {
   const first = state.query.split("\n")[0] || "Notitie";
   const title = first.length > 90 ? first.slice(0, 90).replace(/\s+\S*$/, "") + " …" : first;
   const isNew = !notes.exists(state.noteId);
-  const { note, added } = notes.append(
-    ps.map((p) => ({ text: noteSource(p), key: passageText(p).slice(0, 80) })),
-    { id: state.noteId, title, intro: noteIntro() },
-  );
+  const { note, added } = notes.append(items, { id: state.noteId, title, intro: noteIntro() });
   state.noteId = note.id;
   if (openTab) setTab("notities");
   toast(isNew

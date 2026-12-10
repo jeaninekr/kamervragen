@@ -14,6 +14,9 @@ Een zoekwebsite om snel eerdere antwoorden op Kamervragen, Kamerbrieven en wetsb
   4. Die documenten worden opgehaald en opgedeeld in passages (vraag + antwoord, of alinea's onder een kopje).
   5. De passages worden op relevantie gerangschikt. Een passage met vraag én antwoord weegt zwaarder; een vraag uit een verslag (zonder antwoord) weegt lichter.
   6. Algemene woorden uit de vraag ("ontstaan", "risico") tellen mee bij het rangschikken, maar worden niet gebruikt om stukken te zoeken. Dat scheelt veel zoekvragen en houdt grote, weinig relevante stukken (zoals begrotingen) buiten de resultaten.
+- **Debatten (optioneel):** zet onder *Filters* "Ook plenaire debatten doorzoeken" aan om ook in de Handelingen te zoeken. Handig bij mondelinge beantwoording: wat zei de bewindspersoon eerder in de Kamer? Een debat wordt per spreker opgedeeld (de spreker staat boven de passage) en het antwoord van de bewindspersoon weegt zwaarder dan de inbreng van Kamerleden. In de tekst voor de chatbot staat "Plenair debat in de Eerste/Tweede Kamer · Spreker: …".
+- **Toezeggingen en moties:** passages waarin het kabinet een toezegging doet of noemt krijgen het label "Toezegging"; vraagt een Kamerlid om een toezegging, dan staat er "Vraagt om toezegging". Moties krijgen het label "Motie". Met "Alleen toezeggingen en moties" boven de resultaten zie je alleen die passages. Daarnaast toont de site een blok **Toezeggingen in de Tweede Kamer**: toezeggingen van het ministerie van Financiën uit de open data van de Tweede Kamer (gegevensmagazijn.tweedekamer.nl) die bij je zoektermen passen, met status (openstaand of afgedaan). Toezeggingen in de Eerste Kamer staan niet in open data; die staan in het toezeggingenregister op eerstekamer.nl.
+- **Snel bij herhaald zoeken:** opgehaalde stukken en paginateksten worden in de browser bewaard (de laatste 300). Een tweede zoekopdracht over hetzelfde onderwerp, en het opzoeken van paginanummers bij het kopiëren, gaat daardoor veel sneller. Grote verzameldocumenten zoals begrotingen en jaarverslagen van andere ministeries worden alleen nog opgehaald als ze echt goed bij de vraag passen; stukken van Financiën zelf (zoals de Miljoenennota en het bijlagenboek) gewoon wel.
 - **Eerste resultaten meteen:** zodra de meest kansrijke stukken binnen zijn, zie je al resultaten. De rest komt er tijdens het zoeken bij. Bronnen aanvinken kan als het zoeken klaar is.
 - **Verslagen met alleen vragen:** een (voorlopig, nader, tweede) verslag bij een wetsvoorstel bevat alleen vragen van de Kamer. Zulke resultaten krijgen het label "Verslag (alleen vragen)" en een melding dat het antwoord in de nota naar aanleiding van het verslag of de memorie van antwoord staat. In de tekst voor de chatbot staan ze als "Vraag uit een verslag (dit stuk bevat geen antwoord)".
 - **Filteren en sorteren:** zoek binnen één of meer dossiers (bijvoorbeeld `37053`) via "Filters". Binnen een dossier zoekt de site in alle stukken van dat dossier, ongeacht het onderwerp-label. Boven de resultaten kun je sorteren op datum en alleen vraag-en-antwoordpassages of alleen stukken van de laatste 2 jaar tonen.
@@ -26,7 +29,7 @@ Een zoekwebsite om snel eerdere antwoorden op Kamervragen, Kamerbrieven en wetsb
 - **Notities (tweede tabblad):** schrijf per vraag je antwoord of aantekeningen, bijvoorbeeld het antwoord van de chatbot. Bij elk zoekresultaat zet **Zet in notitie** de passage met vindplaats in de notitie van die vraag. **Maak notitie van deze vraag** (in het blok Conceptantwoord) maakt een notitie met de vraag, het sjabloon voor schriftelijke of mondelinge beantwoording (Q&A) en de aangevinkte bronnen. Notities worden automatisch bewaard, alleen in je eigen browser op deze computer. Ze gaan niet naar GitHub of naar collega's. Maak daarom af en toe een back-up (onder *Opslaan en back-up*), of download alles als tekstbestand.
 - **Links delen:** de zoekvraag staat in de adresbalk (`?q=…`), dus je kunt een zoekopdracht doorsturen naar een collega.
 
-Er is geen server en geen database nodig. Alles draait in de browser. Er wordt niets verstuurd behalve de zoekopdrachten naar officielebekendmakingen.nl. Prompts, instellingen en notities worden alleen in je eigen browser bewaard.
+Er is geen server en geen database nodig. Alles draait in de browser. Er wordt niets verstuurd behalve de zoekopdrachten naar officielebekendmakingen.nl en (voor toezeggingen) naar de open data van de Tweede Kamer. Prompts, instellingen en notities worden alleen in je eigen browser bewaard.
 
 ## Synoniemen aanvullen
 
@@ -80,4 +83,6 @@ node test/voorbeelden.mjs
 | `js/synoniemen.js` | Synoniemenlijst (zelf aan te vullen) |
 | `js/onderwerpen.js` | A&V-onderwerpen met hun zoekwoorden (zelf aan te vullen) |
 | `js/notities.js` | Het tabblad Notities (opslaan in de browser, back-up) |
+| `js/toezeggingen.js` | Toezeggingen uit de open data van de Tweede Kamer |
+| `js/cache.js` | Geheugen in de browser voor opgehaalde stukken en paginateksten |
 | `test/` | Testscripts met voorbeeldvragen |

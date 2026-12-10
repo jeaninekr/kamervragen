@@ -4,8 +4,8 @@
 // (vraag + antwoord, alinea's) op relevantie. Geen DOM-afhankelijkheden, zodat
 // dit bestand ook in Node getest kan worden.
 
-import { SYNONIEMEN } from "./synoniemen.js?v=20261203b";
-import { termsOf } from "./onderwerpen.js?v=20261203b";
+import { SYNONIEMEN } from "./synoniemen.js?v=20261210b";
+import { termsOf } from "./onderwerpen.js?v=20261210b";
 
 export const SRU_URL = "https://repository.overheid.nl/sru";
 const RARE_DF = 300; // termen die in maximaal zoveel stukken staan, halen we volledig op
@@ -15,7 +15,7 @@ const DOC_TIMEOUT_MS = 12000; // één document ophalen
 export const DOC_TYPES = {
   aanhangsel: { label: "Antwoorden op Kamervragen", cql: 'dt.type="Aanhangsel van de Handelingen"' },
   kamerstuk: { label: "Kamerstukken (brieven, nota's, MvT)", cql: 'dt.type="Kamerstuk"' },
-  handelingen: { label: "Handelingen (debatten)", cql: 'dt.type="Handelingen"' },
+  handelingen: { label: "Plenaire debatten (Handelingen)", cql: 'dt.type=="Handeling"' },
 };
 
 // Stukken van Arbeid en Vermogen staan niet alleen onder "Belasting": koopkracht
@@ -83,6 +83,7 @@ beschouwt beschouwen mening oordeel bereid bereidheid onze eigen zoals gedefinie
 betreffende ten aanzien aanzien acht achten kunt kunnen wilt willen graag tevens alsmede ervan erop daarover hiervoor waarvoor
 liggen ligt lag hoger lager grondslag basis gebaseerd tegenover verwacht verwachte verwachtte zullen zal leiden leidt
 wet wetten gaan gaat komen komt maken maakt staan staat houden geldt gelden waarbij namelijk mogelijk aantal deel per
+toe zeggen zegt toezeggen
 `.trim().split(/\s+/));
 
 const PARTIES = new Set(`
@@ -255,7 +256,19 @@ async function fetchWithTimeout(fetchFn, url, timeout = TIMEOUT_MS, init = {}) {
   }
 }
 
+const sruCache = new Map(); // zoekopdracht -> { t, value }
+const SRU_TTL = 10 * 60 * 1000;
 async function sru(fetchFn, query, maximumRecords = 0, startRecord = 1) {
+  const key = `${maximumRecords}|${startRecord}|${query}`;
+  const hit = sruCache.get(key);
+  if (hit && Date.now() - hit.t < SRU_TTL) return hit.value;
+  const value = await sruFetch(fetchFn, query, maximumRecords, startRecord);
+  sruCache.set(key, { t: Date.now(), value });
+  if (sruCache.size > 500) sruCache.delete(sruCache.keys().next().value);
+  return value;
+}
+
+async function sruFetch(fetchFn, query, maximumRecords, startRecord) {
   const params = new URLSearchParams({
     query,
     maximumRecords: String(maximumRecords),
@@ -318,6 +331,18 @@ export function parseRecord(rec) {
   }
 }
 
+// Grote verzameldocumenten, zoals begrotingen en jaarverslagen van andere
+// ministeries, bevatten bijna elk woord (en zijn vaak 5 MB).
+// Ze worden alleen nog opgehaald als ze echt goed bij de vraag passen.
+export function isVerzameldocument(doc) {
+  const dos = doc.dossier || "";
+  const title = doc.title || "";
+  // Stukken van Financiën zelf (begroting, jaarverslag, Miljoenennota en bijlagen) niet.
+  if (/-IX[AB]?$/i.test(dos) || /Financiën/.test(title)) return false;
+  if (/^\d+-[IVXLC]+[AB]?$/i.test(dos)) return true;
+  return /jaarverslag|vaststelling van de begrotingsstaten|slotwet/i.test(title);
+}
+
 // Kleine helper om met beperkte gelijktijdigheid te werken.
 async function pool(items, limit, fn) {
   const out = new Array(items.length);
@@ -369,7 +394,12 @@ export function xmlToBlocks(xml) {
     const tag = m[3];
     let text = stripTags(m[4]);
     if (!text) continue;
-    if (tag === "spreker") { blocks.push({ kind: "spreker", text, ctx }); continue; }
+    if (tag === "spreker") {
+      const pol = /<politiek>([\s\S]*?)<\/politiek>/.exec(m[4]);
+      const name = stripTags(m[4].replace(/<politiek>[\s\S]*?<\/politiek>/, ""));
+      blocks.push({ kind: "spreker", text: pol ? `${name} (${stripTags(pol[1])})` : name, role: pol ? "kamerlid" : "", ctx });
+      continue;
+    }
     const kind = tag === "al" ? "al" : tag === "kamervraagomschrijving" ? "omschrijving" : "kop";
     blocks.push({ kind, text, ctx });
   }
@@ -389,6 +419,16 @@ export function isQuestionsOnly(doc) {
 
 // Voetnoot met de samenstelling van de commissie (in PDF's van verslagen).
 const NOISE = /^\d*\s*Samenstelling:/;
+
+// Sprekerregel in een debat, bijv. "Staatssecretaris Eerenberg:" of
+// "De heer Van Rooijen (50PLUS): Voorzitter. …" (in PDF's staat de tekst er soms achter).
+const SPEAKER = /^((?:De heer|Mevrouw|De voorzitter|Voorzitter|Staatssecretaris|Minister(?:-president)?)\b[^:.?!]{0,90}):\s*([\s\S]*)$/;
+export function speakerRole(label) {
+  if (/^(staatssecretaris|minister)/i.test(label)) return "bewindspersoon";
+  if (/voorzitter/i.test(label)) return "voorzitter";
+  if (/\([^)]+\)\s*$/.test(label)) return "kamerlid";
+  return "";
+}
 
 // Deel een document op in passages van behapbare grootte.
 export function blocksToPassages(blocks, doc) {
@@ -421,18 +461,35 @@ export function blocksToPassages(blocks, doc) {
 
   // Overige stukken: groepeer alinea's per kopje; begin een nieuwe passage bij
   // "De leden van de ...-fractie vragen" (verslagen/nota's) of als het te lang wordt.
+  // Debatten: een nieuwe passage bij elke spreker; de spreker wordt de kop.
+  const isDebate = /^Handeling/.test(doc.type);
   let cur = [];
   let curLen = 0;
+  let speaker = "", role = "";
   const flush = () => {
     if (!cur.length) return;
-    passages.push({ heading, text: cur.join("\n") });
+    passages.push({ heading: isDebate && speaker ? speaker : heading, text: cur.join("\n"), role: isDebate ? role : "" });
     cur = []; curLen = 0;
   };
-  for (const b of blocks) {
+  for (let b of blocks) {
     if (b.kind === "kop") { flush(); heading = b.text; continue; }
     if (b.kind === "omschrijving" || NOISE.test(b.text)) continue;
-    if (b.kind === "spreker") { flush(); cur.push(b.text + ":"); curLen += b.text.length; continue; }
-    const startsQuestion = QUESTION_START.test(b.text) && curLen > 0;
+    if (b.kind === "spreker") {
+      flush();
+      if (isDebate) { speaker = b.text; role = b.role || ""; } else { cur.push(b.text + ":"); curLen += b.text.length; }
+      continue;
+    }
+    if (isDebate) {
+      const sm = SPEAKER.exec(b.text);
+      if (sm && b.text.length - sm[2].length < 110 && sm[1].split(/\s+/).length <= 8) {
+        flush();
+        speaker = sm[1].trim();
+        role = speakerRole(speaker) || role;
+        if (!sm[2].trim()) continue;
+        b = { ...b, text: sm[2].trim() };
+      }
+    }
+    const startsQuestion = !isDebate && QUESTION_START.test(b.text) && curLen > 0;
     if (startsQuestion || curLen + b.text.length > 1600) flush();
     cur.push(b.text);
     curLen += b.text.length;
@@ -445,6 +502,7 @@ export function blocksToPassages(blocks, doc) {
     if (last && last.heading === p.heading && p.text.length < 200 && last.text.length < 1800) last.text += "\n" + p.text;
     else merged.push(p);
   }
+  if (isDebate) return merged.map((p) => ({ heading: p.heading, question: "", answer: p.text, role: p.role }));
   // Een verslag bij een wetsvoorstel bevat alleen vragen van de Kamer.
   if (isQuestionsOnly(doc)) return merged.map((p) => ({ heading: p.heading, question: p.text, answer: "", questionsOnly: true }));
   return merged.map((p) => {
@@ -527,8 +585,32 @@ function scoreOne(p, terms, avgLen) {
   score *= 0.5 + coverage;
   if (p.answer && p.question) score *= 1.15; // vraag + antwoord is het meest bruikbaar
   if (p.questionsOnly) score *= 0.6;         // alleen een vraag, geen antwoord
+  if (p.role === "bewindspersoon") score *= 1.15;   // in een debat: het antwoord van het kabinet
+  else if (p.role === "kamerlid") score *= 0.8;
+  else if (p.role === "voorzitter") score *= 0.3;   // vooral procedure
   p.score = score;
   p.matched = matched;
+}
+
+// Toezeggingen herkennen. "gedaan": de bewindspersoon of het kabinet doet of
+// noemt een toezegging. "gevraagd": een Kamerlid vraagt erom.
+const TZ_GEDAAN = /\b(ik zeg\b[^.?!]{0,60}\btoe\b|zeg ik\b[^.?!]{0,40}\btoe\b|dat zeg ik toe|kan ik toezeggen|ik kan\b[^.?!]{0,30}\btoezeggen|(?:die|deze|de|een) toezegging (?:doe|geef) ik|ik doe (?:die|deze|de|een) toezegging|heb ik\b[^.?!]{0,40}\btoegezegd|(?:is|zijn|werd|werden) toegezegd|zoals toegezegd|toezegging(?:en)? (?:gedaan|nagekomen|afgedaan))/i;
+const TZ_WOORD = /\b(toezegging(?:en)?|toezeggen|toegezegd)\b/i;
+export function toezeggingSoort(p) {
+  const text = `${p.question || ""} ${p.answer || ""}`;
+  if (!TZ_WOORD.test(text) && !TZ_GEDAAN.test(text)) return null;
+  const kamer = p.role === "kamerlid" || p.questionsOnly;
+  if (kamer) return "gevraagd";
+  if (p.role === "voorzitter") return null;
+  return TZ_GEDAAN.test(text) || TZ_WOORD.test(text) ? "gedaan" : null;
+}
+
+// Hoe goed past een losse tekst (bijv. een toezegging) bij de zoektermen?
+export function termHits(text, terms) {
+  const { tfs } = analyzePassage({ heading: "", question: "", answer: text }, prepareTerms(terms));
+  let score = 0, n = 0;
+  tfs.forEach((tf, k) => { if (tf) { n++; score += terms[k].idf || 1; } });
+  return { n, score };
 }
 
 export function scorePassages(passages, terms, avgLen) {
@@ -643,8 +725,10 @@ export async function search(input, opts = {}) {
   const cappedIdf = (t) => Math.min(t.idf, idf(Math.min(5, N * 0.005), N));
   const candidates = new Map();
   for (const [id, ts] of known) {
-    const qscore = [...ts].reduce((s, t) => s + cappedIdf(t), 0);
-    candidates.set(id, { doc: docs.get(id), qscore });
+    const doc = docs.get(id);
+    let qscore = [...ts].reduce((s, t) => s + cappedIdf(t), 0);
+    if (isVerzameldocument(doc)) qscore *= 0.4;
+    candidates.set(id, { doc, qscore });
   }
 
   // Hetzelfde stuk kan als opgemaakte én als onopgemaakte versie bestaan:
@@ -745,14 +829,23 @@ export async function search(input, opts = {}) {
       maybePartial();
     }
   });
+  // Kamerstukken veranderen niet meer: een eerder opgehaald stuk komt uit de
+  // cache van de browser (opts.docCache), zonder downloaden.
   async function fetchBlocks(doc) {
+    const url = doc.xmlUrl || doc.pdfUrl;
+    const cached = opts.docCache ? await opts.docCache.get(url).catch(() => null) : null;
+    if (cached) return cached;
+    let blocks;
     if (doc.xmlUrl) {
       const res = await fetchWithTimeout(fetchFn, doc.xmlUrl, DOC_TIMEOUT_MS);
-      return xmlToBlocks(await res.text());
+      blocks = xmlToBlocks(await res.text());
+    } else {
+      const res = await fetchWithTimeout(fetchFn, doc.pdfUrl, DOC_TIMEOUT_MS);
+      const paras = await opts.pdfToText(new Uint8Array(await res.arrayBuffer()), doc.pdfUrl);
+      blocks = paras.map((text) => ({ kind: /^\d+(\.\d+)*\.?\s+\S/.test(text) && text.length < 120 ? "kop" : "al", text, ctx: null }));
     }
-    const res = await fetchWithTimeout(fetchFn, doc.pdfUrl, DOC_TIMEOUT_MS);
-    const paras = await opts.pdfToText(new Uint8Array(await res.arrayBuffer()));
-    return paras.map((text) => ({ kind: /^\d+(\.\d+)*\.?\s+\S/.test(text) && text.length < 120 ? "kop" : "al", text, ctx: null }));
+    opts.docCache?.set(url, blocks).catch(() => {});
+    return blocks;
   }
 
   const failed = texts.filter((t) => t?.error).length;
