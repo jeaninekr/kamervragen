@@ -206,16 +206,21 @@ export function buildBaseQuery({ mode = "", types = ["aanhangsel", "kamerstuk"],
     const typeCql = (MODES[mode]?.types || types).map((t) => DOC_TYPES[t]?.cql).filter(Boolean);
     if (typeCql.length) parts.push("(" + typeCql.join(" OR ") + ")");
   }
-  const subj = SUBJECTS[subject]?.cql;
-  // Recente, nog "onopgemaakte" stukken hebben nog geen onderwerp-label; die
-  // nemen we altijd mee (de zoektermen filteren ze verder).
-  if (subj) parts.push(`(${subj} OR w.documentstatus=="Onopgemaakt")`);
-  // Arbeid en Vermogen: het stuk moet over minstens één van de onderwerpen gaan.
-  if (SUBJECTS[subject]?.themes) {
-    parts.push("(" + termsOf(themes).map((t) => `cql.textAndIndexes="${t}"`).join(" OR ") + ")");
-  }
   const dos = dossiers.map((d) => String(d).replace(/\D/g, "")).filter(Boolean);
-  if (dos.length) parts.push("(" + dos.map((d) => `w.dossiernummer==${d}`).join(" OR ") + ")");
+  if (dos.length) {
+    // Zoeken binnen dossiers: alle stukken van die dossiers, ongeacht het
+    // onderwerp-label (sneller, en er valt niets weg).
+    parts.push("(" + dos.map((d) => `w.dossiernummer==${d}`).join(" OR ") + ")");
+  } else {
+    const subj = SUBJECTS[subject]?.cql;
+    // Recente, nog "onopgemaakte" stukken hebben nog geen onderwerp-label; die
+    // nemen we altijd mee (de zoektermen filteren ze verder).
+    if (subj) parts.push(`(${subj} OR w.documentstatus=="Onopgemaakt")`);
+    // Arbeid en Vermogen: het stuk moet over minstens één van de onderwerpen gaan.
+    if (SUBJECTS[subject]?.themes) {
+      parts.push("(" + termsOf(themes).map((t) => `cql.textAndIndexes="${t}"`).join(" OR ") + ")");
+    }
+  }
   if (fromDate) parts.push(`dt.date>=${fromDate}`);
   if (toDate) parts.push(`dt.date<=${toDate}`);
   return parts.join(" AND ");
@@ -373,6 +378,18 @@ export function xmlToBlocks(xml) {
 
 const QUESTION_START = /^(de leden (van )?de?\s*|deze leden|het lid|de leden der|ook de leden|tevens vragen|daarnaast vragen|voorts vragen|verder vragen)/i;
 
+// Verslagen bij een wetsvoorstel bevatten alleen vragen van de Kamer, geen
+// antwoorden. Dat geldt ook voor het (voorlopig, nader, tweede) verslag van de
+// Eerste Kamer. Een "verslag van een schriftelijk overleg" bevat wel antwoorden.
+export function isQuestionsOnly(doc) {
+  if (/^Verslag \(initiatief\)wetsvoorstel|lijst van vragen$/i.test(doc.subtype || "")) return true;
+  const kind = ((doc.title || "").split(/\s*;\s*/)[1] || "").trim();
+  return /^((voorlopig|nader voorlopig|nader|tweede|tweede nader|derde|vierde|eind)\s*)?verslag$/i.test(kind);
+}
+
+// Voetnoot met de samenstelling van de commissie (in PDF's van verslagen).
+const NOISE = /^\d*\s*Samenstelling:/;
+
 // Deel een document op in passages van behapbare grootte.
 export function blocksToPassages(blocks, doc) {
   const passages = [];
@@ -413,7 +430,7 @@ export function blocksToPassages(blocks, doc) {
   };
   for (const b of blocks) {
     if (b.kind === "kop") { flush(); heading = b.text; continue; }
-    if (b.kind === "omschrijving") continue;
+    if (b.kind === "omschrijving" || NOISE.test(b.text)) continue;
     if (b.kind === "spreker") { flush(); cur.push(b.text + ":"); curLen += b.text.length; continue; }
     const startsQuestion = QUESTION_START.test(b.text) && curLen > 0;
     if (startsQuestion || curLen + b.text.length > 1600) flush();
@@ -429,8 +446,7 @@ export function blocksToPassages(blocks, doc) {
     else merged.push(p);
   }
   // Een verslag bij een wetsvoorstel bevat alleen vragen van de Kamer.
-  const questionsOnly = /^Verslag \(initiatief\)wetsvoorstel|lijst van vragen$/i.test(doc.subtype || "");
-  if (questionsOnly) return merged.map((p) => ({ heading: p.heading, question: p.text, answer: "", questionsOnly: true }));
+  if (isQuestionsOnly(doc)) return merged.map((p) => ({ heading: p.heading, question: p.text, answer: "", questionsOnly: true }));
   return merged.map((p) => {
     // Splits "vraag" en "antwoord" als de passage begint met een vraag van leden.
     const lines = p.text.split("\n");
@@ -464,43 +480,62 @@ function idf(df, N) {
   return Math.log(1 + (N - df + 0.5) / (df + 0.5));
 }
 
-function passageTokens(p) {
-  return tokenize(`${p.heading} ${p.question} ${p.answer}`);
+// De zoektermen één keer voorbereiden: losse woorden als stam, woordcombinaties
+// als zoekstring.
+function prepareTerms(terms) {
+  return terms.map((t) => {
+    const stems = [], phrases = [];
+    for (const v of variantsOf(t)) {
+      const vt = tokenize(v);
+      if (vt.length > 1) phrases.push(" " + vt.join(" ") + " ");
+      else if (vt.length === 1) stems.push(stem(vt[0]));
+    }
+    return { stems, phrases };
+  });
+}
+
+// Tel per zoekterm hoe vaak hij in de passage voorkomt. Gebeurt één keer per
+// passage; scoren kan daarna snel en vaak (voor tussentijdse resultaten).
+function analyzePassage(p, prepared) {
+  const toks = tokenize(`${p.heading} ${p.question} ${p.answer}`);
+  const counts = new Map();
+  for (const w of toks) { const st = stem(w); counts.set(st, (counts.get(st) || 0) + 1); }
+  let joined = null;
+  const tfs = prepared.map(({ stems, phrases }) => {
+    let tf = 0;
+    for (const st of stems) tf += counts.get(st) || 0;
+    if (phrases.length) {
+      joined ??= " " + toks.join(" ") + " ";
+      for (const needle of phrases) { let i = -1; while ((i = joined.indexOf(needle, i + 1)) !== -1) tf++; }
+    }
+    return tf;
+  });
+  return { len: toks.length || 1, tfs };
+}
+
+function scoreOne(p, terms, avgLen) {
+  const k1 = 1.2, b = 0.6;
+  let score = 0;
+  const matched = [];
+  p.tfs.forEach((tf, k) => {
+    if (!tf) return;
+    matched.push(terms[k].term);
+    score += terms[k].idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * p.len / avgLen));
+  });
+  // Passages die meerdere zoektermen bevatten krijgen extra gewicht.
+  const coverage = matched.length / Math.max(1, terms.length);
+  score *= 0.5 + coverage;
+  if (p.answer && p.question) score *= 1.15; // vraag + antwoord is het meest bruikbaar
+  if (p.questionsOnly) score *= 0.6;         // alleen een vraag, geen antwoord
+  p.score = score;
+  p.matched = matched;
 }
 
 export function scorePassages(passages, terms, avgLen) {
-  const k1 = 1.2, b = 0.6;
+  const prepared = prepareTerms(terms);
   for (const p of passages) {
-    const toks = passageTokens(p);
-    const len = toks.length || 1;
-    const stems = toks.map(stem);
-    const joined = " " + toks.join(" ") + " ";
-    let score = 0;
-    const matched = [];
-    for (const t of terms) {
-      let tf = 0;
-      for (const v of variantsOf(t)) {
-        const vt = tokenize(v);
-        if (vt.length > 1) {
-          const needle = " " + vt.join(" ") + " ";
-          let i = -1;
-          while ((i = joined.indexOf(needle, i + 1)) !== -1) tf++;
-        } else if (vt.length === 1) {
-          const w = vt[0], st = stem(w);
-          for (let i = 0; i < toks.length; i++) if (toks[i] === w || stems[i] === st) tf++;
-        }
-      }
-      if (tf) {
-        matched.push(t.term);
-        score += t.idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * len / avgLen));
-      }
-    }
-    // Passages die meerdere zoektermen bevatten krijgen extra gewicht.
-    const coverage = matched.length / Math.max(1, terms.length);
-    score *= 0.5 + coverage;
-    if (p.answer && p.question) score *= 1.15; // vraag + antwoord is het meest bruikbaar
-    p.score = score;
-    p.matched = matched;
+    Object.assign(p, analyzePassage(p, prepared));
+    scoreOne(p, terms, avgLen);
   }
   return passages;
 }
@@ -519,7 +554,10 @@ function dedupeKey(p) {
 /**
  * Zoek passages in Kamerstukken die passen bij een vraag of steekwoorden.
  * @param {string} input  Kamervraag of steekwoorden
- * @param {object} opts   {types, subject, fromDate, toDate, maxDocs, fetchFn, onProgress, terms}
+ * @param {object} opts   {types, subject, themes, fromDate, toDate, dossiers, maxDocs, maxPassages,
+ *                         fetchFn, onProgress, onPartial, terms, pdfToText, debug}
+ *   onPartial(res) wordt tussentijds aangeroepen met de beste passages tot nu toe,
+ *   zodat de eerste resultaten al te zien zijn terwijl er nog documenten binnenkomen.
  */
 export async function search(input, opts = {}) {
   const fetchFn = opts.fetchFn || ((...a) => fetch(...a));
@@ -533,7 +571,7 @@ export async function search(input, opts = {}) {
   progress("Zoektermen wegen…");
   const totalRes = await sru(fetchFn, base, 0);
   const N = Math.max(1, totalRes.total);
-  const dfs = await pool(terms, 6, (t) => sru(fetchFn, `${base} AND ${termCql(t)}`, 0).then((r) => r.total));
+  const dfs = await pool(terms, 8, (t) => sru(fetchFn, `${base} AND ${termCql(t)}`, 0).then((r) => r.total));
   terms = terms.map((t, i) => ({ ...t, df: typeof dfs[i] === "number" ? dfs[i] : 0 }));
 
   // Samenstelling gevonden? Dan de losse delen minder zwaar laten wegen.
@@ -563,8 +601,15 @@ export async function search(input, opts = {}) {
   progress("Documenten zoeken…");
   const selective = terms.filter((t) => t.df < 0.4 * N).sort((a, b) => b.idf - a.idf);
   const pickFrom = selective.length ? selective : [...terms].sort((a, b) => b.idf - a.idf);
-  const rare = pickFrom.filter((t) => t.df <= RARE_DF).slice(0, 8);
-  const common = pickFrom.filter((t) => t.df > RARE_DF && !t.weak).slice(0, 5);
+  const rare = pickFrom.filter((t) => t.df <= RARE_DF).slice(0, 6);
+  // Veelvoorkomende termen: liefst de specifieke (in hooguit 15% van de stukken).
+  // Combinaties van algemene woorden als "ontstaan" of "risico" leveren vooral
+  // grote, weinig relevante stukken op (zoals begrotingen) en kosten veel
+  // zoekvragen. Die woorden tellen bij het rangschikken van passages wel mee.
+  const nonRare = pickFrom.filter((t) => t.df > RARE_DF && !t.weak);
+  const common = nonRare.filter((t) => t.df <= 0.15 * N).slice(0, 4);
+  const minCommon = Math.min(rare.length ? 2 : 3, nonRare.length);
+  for (const t of nonRare) if (common.length < minCommon && !common.includes(t)) common.push(t);
 
   const docs = new Map(); // id -> doc
   const known = new Map(); // id -> Set(term)
@@ -580,7 +625,7 @@ export async function search(input, opts = {}) {
   // a. Zeldzame termen: alle documenten ophalen.
   for (const r of rare) jobs.push({ q: termCql(r), max: r.df, ts: [r] });
   // b. Zeldzame x veelvoorkomende term: welke veelvoorkomende termen staan ook in die documenten?
-  for (const r of rare.filter((t) => !t.weak).slice(0, 3)) {
+  for (const r of rare.filter((t) => !t.weak).slice(0, 2)) {
     for (const c of common) jobs.push({ q: `${termCql(r)} AND ${termCql(c)}`, max: r.df, ts: [r, c] });
   }
   // c. Combinaties van veelvoorkomende termen (alle, dan steeds één minder).
@@ -589,7 +634,7 @@ export async function search(input, opts = {}) {
     const combos = [...combinations(common, level)]
       .map((c) => ({ c, w: c.reduce((s, t) => s + t.idf, 0) }))
       .sort((a, b) => b.w - a.w)
-      .slice(0, 10);
+      .slice(0, 4);
     for (const { c } of combos) jobs.push({ q: c.map(termCql).join(" AND "), max: 30, ts: c });
   }
   const results = await pool(jobs, 6, (j) => sru(fetchFn, `${base} AND ${j.q}`, j.max));
@@ -616,77 +661,102 @@ export async function search(input, opts = {}) {
     .sort((a, b) => b.qscore - a.qscore || b.doc.date.localeCompare(a.doc.date))
     .slice(0, maxDocs);
 
-  // 3. Teksten ophalen en in passages opdelen.
+  // 3. Teksten ophalen en in passages opdelen. Elke passage wordt bij binnenkomst
+  // één keer geanalyseerd; passages zonder zoekterm vallen meteen af.
   // Reageert de documentendatabank niet (eerste pogingen mislukken allemaal),
   // stop dan meteen in plaats van alle documenten af te wachten.
+  const prepared = prepareTerms(terms);
+  const kept = [];
+  let sumLen = 0, nPass = 0;
   let done = 0, ok = 0, bad = 0;
   const giveUp = () => ok === 0 && bad >= 4;
-  progress(`Teksten ophalen (0/${ranked.length})…`);
-  const texts = await pool(ranked, 6, async ({ doc }) => {
-    if (giveUp()) throw new Error("overgeslagen");
-    let blocks;
-    try {
-      blocks = await fetchBlocks(doc);
-      ok++;
-    } catch (e) {
-      bad++;
-      throw e;
+  const year = new Date().getFullYear();
+
+  function rank() {
+    const avgLen = sumLen / Math.max(1, nPass) || 200;
+    for (const p of kept) {
+      scoreOne(p, terms, avgLen);
+      // Recentere stukken licht laten voorgaan.
+      const y = parseInt(p.doc.date.slice(0, 4), 10) || year;
+      p.score *= 1 + Math.max(0, 0.15 - 0.03 * (year - y));
     }
-    progress(`Teksten ophalen (${++done}/${ranked.length})…`);
-    return blocks;
+    const sorted = [...kept].sort((a, b) => b.score - a.score || a.order - b.order || a.index - b.index);
+    const perDoc = new Map();
+    const top = [];
+    const seenText = new Map(); // zelfde antwoord in meerdere stukken -> één keer tonen
+    for (const p of sorted) {
+      if (p.score <= 0) break;
+      if (p.sig === undefined) p.sig = dedupeKey(p);
+      if (p.sig && seenText.has(p.sig)) {
+        const first = seenText.get(p.sig);
+        if (first.doc.id !== p.doc.id && !first.alsoIn.some((d) => d.id === p.doc.id)) first.alsoIn.push(p.doc);
+        continue;
+      }
+      p.alsoIn = [];
+      if (p.sig) seenText.set(p.sig, p);
+      const n = perDoc.get(p.doc.id) || 0;
+      if (n >= 3) continue;
+      perDoc.set(p.doc.id, n + 1);
+      top.push(p);
+      if (top.length >= (opts.maxPassages || 30)) break;
+    }
+    return top;
+  }
+
+  // Tussentijdse resultaten: zodra de meest kansrijke stukken (de eerste vier
+  // op de lijst) binnen zijn, of de helft, of na 6 seconden. Daarna hooguit om
+  // de twee seconden.
+  const tFetch = Date.now();
+  const settled = new Array(ranked.length).fill(false);
+  const firstK = Math.min(4, ranked.length);
+  let lastPartial = 0;
+  function maybePartial() {
+    if (!opts.onPartial || !kept.length || done >= ranked.length) return;
+    if (!lastPartial) {
+      const topIn = settled.slice(0, firstK).every(Boolean);
+      if (!topIn && done < ranked.length / 2 && Date.now() - tFetch < 6000) return;
+    } else if (Date.now() - lastPartial < 2000) return;
+    lastPartial = Date.now();
+    opts.onPartial({ terms, allTerms, total: N, passages: rank(), docsDone: done, docsTotal: ranked.length, partial: true });
+  }
+
+  progress(`Teksten ophalen (0/${ranked.length})…`);
+  const texts = await pool(ranked, 6, async ({ doc, qscore }, order) => {
+    try {
+      if (giveUp()) throw new Error("overgeslagen");
+      let blocks;
+      try {
+        blocks = await fetchBlocks(doc);
+        ok++;
+      } catch (e) {
+        bad++;
+        throw e;
+      }
+      blocksToPassages(blocks, doc).forEach((p, index) => {
+        const a = analyzePassage(p, prepared);
+        sumLen += a.len;
+        nPass++;
+        if (a.tfs.some(Boolean)) kept.push({ ...p, ...a, doc, docScore: qscore, index, order });
+      });
+      progress(`Teksten ophalen (${++done}/${ranked.length})…`);
+      return opts.debug ? blocks : true;
+    } finally {
+      settled[order] = true;
+      maybePartial();
+    }
   });
   async function fetchBlocks(doc) {
-    let blocks;
     if (doc.xmlUrl) {
       const res = await fetchWithTimeout(fetchFn, doc.xmlUrl, DOC_TIMEOUT_MS);
-      blocks = xmlToBlocks(await res.text());
-    } else {
-      const res = await fetchWithTimeout(fetchFn, doc.pdfUrl, DOC_TIMEOUT_MS);
-      const paras = await opts.pdfToText(new Uint8Array(await res.arrayBuffer()));
-      blocks = paras.map((text) => ({ kind: /^\d+(\.\d+)*\.?\s+\S/.test(text) && text.length < 120 ? "kop" : "al", text, ctx: null }));
+      return xmlToBlocks(await res.text());
     }
-    return blocks;
+    const res = await fetchWithTimeout(fetchFn, doc.pdfUrl, DOC_TIMEOUT_MS);
+    const paras = await opts.pdfToText(new Uint8Array(await res.arrayBuffer()));
+    return paras.map((text) => ({ kind: /^\d+(\.\d+)*\.?\s+\S/.test(text) && text.length < 120 ? "kop" : "al", text, ctx: null }));
   }
 
-  const failed = texts.filter((t) => !Array.isArray(t)).length;
+  const failed = texts.filter((t) => t?.error).length;
   progress("Passages rangschikken…");
-  const passages = [];
-  ranked.forEach(({ doc, qscore }, i) => {
-    const blocks = texts[i];
-    if (!Array.isArray(blocks)) return;
-    const ps = blocksToPassages(blocks, doc);
-    ps.forEach((p, j) => passages.push({ ...p, doc, docScore: qscore, index: j }));
-  });
-  const avgLen = passages.reduce((s, p) => s + passageTokens(p).length, 0) / Math.max(1, passages.length);
-  scorePassages(passages, terms, avgLen || 200);
-
-  // Recentere stukken licht laten voorgaan.
-  const now = new Date().getFullYear();
-  for (const p of passages) {
-    const y = parseInt(p.doc.date.slice(0, 4), 10) || now;
-    p.score *= 1 + Math.max(0, 0.15 - 0.03 * (now - y));
-  }
-
-  passages.sort((a, b) => b.score - a.score);
-  const perDoc = new Map();
-  const top = [];
-  const seenText = new Map(); // zelfde antwoord in meerdere stukken -> één keer tonen
-  for (const p of passages) {
-    if (p.score <= 0) break;
-    const sig = dedupeKey(p);
-    if (sig && seenText.has(sig)) {
-      const first = seenText.get(sig);
-      if (first.doc.id !== p.doc.id && !first.alsoIn.some((d) => d.id === p.doc.id)) first.alsoIn.push(p.doc);
-      continue;
-    }
-    p.alsoIn = [];
-    if (sig) seenText.set(sig, p);
-    const n = perDoc.get(p.doc.id) || 0;
-    if (n >= 3) continue;
-    perDoc.set(p.doc.id, n + 1);
-    top.push(p);
-    if (top.length >= (opts.maxPassages || 30)) break;
-  }
-
-  return { terms, allTerms, total: N, candidates: ranked.map((r) => r.doc), passages: top, failed, docsUnavailable: ranked.length > 0 && ok === 0, ...(opts.debug ? { all: passages, texts } : {}) };
+  const top = rank();
+  return { terms, allTerms, total: N, candidates: ranked.map((r) => r.doc), passages: top, failed, docsUnavailable: ranked.length > 0 && ok === 0, ...(opts.debug ? { all: kept, texts } : {}) };
 }

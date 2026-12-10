@@ -12,17 +12,21 @@ Een zoekwebsite om snel eerdere antwoorden op Kamervragen, Kamerbrieven en wetsb
   2. Hij zoekt ook op synoniemen en schrijfvarianten (zie `js/synoniemen.js`), bijvoorbeeld crypto, cryptovaluta en crypto-activa.
   3. Hij zoekt de documenten waarin de meeste en zeldzaamste termen samen voorkomen.
   4. Die documenten worden opgehaald en opgedeeld in passages (vraag + antwoord, of alinea's onder een kopje).
-  5. De passages worden op relevantie gerangschikt.
-- **Filteren en sorteren:** zoek binnen één of meer dossiers (bijvoorbeeld `37053`) via "Filters". Boven de resultaten kun je sorteren op datum en alleen vraag-en-antwoordpassages of alleen stukken van de laatste 2 jaar tonen.
-- **Actualiteit:** antwoorden ouder dan 2 jaar krijgen een waarschuwing. Staat er in hetzelfde dossier een nieuwer stuk tussen de resultaten, dan wordt daarnaar verwezen. Staat dezelfde tekst in meerdere stukken (bijvoorbeeld in de nota aan de Tweede Kamer én in de memorie van antwoord aan de Eerste Kamer), dan zie je hem één keer, met "Dezelfde tekst staat ook in: …".
+  5. De passages worden op relevantie gerangschikt. Een passage met vraag én antwoord weegt zwaarder; een vraag uit een verslag (zonder antwoord) weegt lichter.
+  6. Algemene woorden uit de vraag ("ontstaan", "risico") tellen mee bij het rangschikken, maar worden niet gebruikt om stukken te zoeken. Dat scheelt veel zoekvragen en houdt grote, weinig relevante stukken (zoals begrotingen) buiten de resultaten.
+- **Eerste resultaten meteen:** zodra de meest kansrijke stukken binnen zijn, zie je al resultaten. De rest komt er tijdens het zoeken bij. Bronnen aanvinken kan als het zoeken klaar is.
+- **Verslagen met alleen vragen:** een (voorlopig, nader, tweede) verslag bij een wetsvoorstel bevat alleen vragen van de Kamer. Zulke resultaten krijgen het label "Verslag (alleen vragen)" en een melding dat het antwoord in de nota naar aanleiding van het verslag of de memorie van antwoord staat. In de tekst voor de chatbot staan ze als "Vraag uit een verslag (dit stuk bevat geen antwoord)".
+- **Filteren en sorteren:** zoek binnen één of meer dossiers (bijvoorbeeld `37053`) via "Filters". Binnen een dossier zoekt de site in alle stukken van dat dossier, ongeacht het onderwerp-label. Boven de resultaten kun je sorteren op datum en alleen vraag-en-antwoordpassages of alleen stukken van de laatste 2 jaar tonen.
+- **Actualiteit:** antwoorden ouder dan 2 jaar krijgen een waarschuwing. Staat er in hetzelfde dossier een nieuwer stuk van het kabinet tussen de resultaten (bijvoorbeeld een nota, memorie van antwoord of Kamerbrief), dan wordt daarnaar verwezen. Vragenverslagen, moties en verslagen van deskundigenbijeenkomsten tellen daarvoor niet mee, omdat daarin geen nieuwere kabinetslijn staat. Staat dezelfde tekst in meerdere stukken (bijvoorbeeld in de nota aan de Tweede Kamer én in de memorie van antwoord aan de Eerste Kamer), dan zie je hem één keer, met "Dezelfde tekst staat ook in: …".
 - **Conceptantwoord met een AI-chatbot.** Kies eerst **Schriftelijke beantwoording** (antwoord voor een nota of Kamerbrief) of **Mondelinge beantwoording** (Q&A voor de bewindspersoon in een debat, volgens het Q&A-sjabloon: Kamerlid en partij, Q, A en "Bij doorvragen"). Elke soort heeft een eigen set prompts, in twee delen:
   - **Kopieer vaste instructie** (deel A): plak die één keer als eerste bericht in een nieuw chatgesprek, samen met de bijlagen die de instructie noemt.
   - **Kopieer vraag + bronnen** (deel B): per Kamervraag. De fractie wordt automatisch uit de vraag gehaald (aanpasbaar). De aangevinkte passages gaan mee met vindplaats, datum, **paginanummer** (opgezocht in de PDF), aan welke Kamer het stuk gericht is en de letterlijke tekst.
   - Beide prompts zijn aan te passen onder *Prompts instellen*. Ze worden alleen in je eigen browser bewaard. Met **Deel met collega's** maak je een link waarmee collega's jouw prompts en instellingen in één keer overnemen. De prompts staan in het #-deel van de link, dat niet naar een server wordt gestuurd en niet op GitHub komt.
-- **Niveau 1:** stel onder *Filters* een dossier in (bijvoorbeeld `37053`). Dat dossier wordt bij elke zoekopdracht apart doorzocht. De resultaten staan bovenaan met het label "Niveau 1" en worden in de bronnenlijst als [niveau 1] of [niveau 2] gemarkeerd.
+- **Niveau 1:** stel onder *Filters* een of meer dossiers in (bijvoorbeeld `37053, 36748`). Dat dossier wordt bij elke zoekopdracht apart doorzocht. De resultaten staan bovenaan met het label "Niveau 1" en worden in de bronnenlijst als [niveau 1] of [niveau 2] gemarkeerd.
+- **Notities (tweede tabblad):** schrijf per vraag je antwoord of aantekeningen, bijvoorbeeld het antwoord van de chatbot. Bij elk zoekresultaat zet **Zet in notitie** de passage met vindplaats in de notitie van die vraag. **Maak notitie van deze vraag** (in het blok Conceptantwoord) maakt een notitie met de vraag, het sjabloon voor schriftelijke of mondelinge beantwoording (Q&A) en de aangevinkte bronnen. Notities worden automatisch bewaard, alleen in je eigen browser op deze computer. Ze gaan niet naar GitHub of naar collega's. Maak daarom af en toe een back-up (onder *Opslaan en back-up*), of download alles als tekstbestand.
 - **Links delen:** de zoekvraag staat in de adresbalk (`?q=…`), dus je kunt een zoekopdracht doorsturen naar een collega.
 
-Er is geen server en geen database nodig. Alles draait in de browser, en er wordt niets opgeslagen of verstuurd behalve de zoekopdrachten naar officielebekendmakingen.nl.
+Er is geen server en geen database nodig. Alles draait in de browser. Er wordt niets verstuurd behalve de zoekopdrachten naar officielebekendmakingen.nl. Prompts, instellingen en notities worden alleen in je eigen browser bewaard.
 
 ## Synoniemen aanvullen
 
@@ -75,4 +79,5 @@ node test/voorbeelden.mjs
 | `lib/pdfjs/` | pdf.js-bibliotheek van Mozilla |
 | `js/synoniemen.js` | Synoniemenlijst (zelf aan te vullen) |
 | `js/onderwerpen.js` | A&V-onderwerpen met hun zoekwoorden (zelf aan te vullen) |
+| `js/notities.js` | Het tabblad Notities (opslaan in de browser, back-up) |
 | `test/` | Testscripts met voorbeeldvragen |

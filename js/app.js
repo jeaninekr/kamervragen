@@ -1,6 +1,7 @@
-import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS } from "./search.js?v=20261203b";
-import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261203b";
-import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261203b";
+import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly } from "./search.js?v=20261210";
+import { initNotes } from "./notities.js?v=20261210";
+import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210";
+import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210";
 
 // pdf.js wordt pas geladen als er een PDF gelezen moet worden.
 let pdfjsPromise = null;
@@ -18,7 +19,7 @@ const els = {
   form: $("#search-form"), q: $("#q"), btn: $("#search-btn"), status: $("#status"),
   termsPanel: $("#terms-panel"), terms: $("#terms"), addTerm: $("#add-term"), newTerm: $("#new-term"), rerun: $("#rerun"),
   results: $("#results"), concept: $("#concept"), selCount: $("#sel-count"), copy: $("#copy-prompt"),
-  copyFixed: $("#copy-fixed"), fractie: $("#fractie"), fixed: $("#prompt-fixed"), share: $("#share-settings"),
+  copyFixed: $("#copy-fixed"), toNote: $("#to-note"), fractie: $("#fractie"), fixed: $("#prompt-fixed"), share: $("#share-settings"),
   template: $("#prompt-template"), savePrompt: $("#save-prompt"), resetPrompt: $("#reset-prompt"), level1: $("#level1"),
   docs: $("#docs"), docCount: $("#doc-count"), docList: $("#doc-list"), toast: $("#toast"),
   subject: $("#subject"), themes: $("#themes"), themesBox: $("#themes-box"), from: $("#from"), to: $("#to"), dossier: $("#dossier"),
@@ -174,7 +175,7 @@ export function citation(doc) {
 function typeLabel(doc) {
   if (/Aanhangsel/.test(doc.type)) return { text: "Antwoord Kamervragen", cls: "answer" };
   if (/Handelingen/.test(doc.type)) return { text: "Debat", cls: "" };
-  if (/^Verslag \(initiatief\)wetsvoorstel/.test(doc.subtype || "")) return { text: "Verslag (alleen vragen)", cls: "" };
+  if (isQuestionsOnly(doc)) return { text: "Verslag (alleen vragen)", cls: "" };
   let sub = doc.subtype && !/^Overig/.test(doc.subtype) ? doc.subtype.replace(/\s*\(nader\/[^)]*\)/, "").replace("n.a.v.", "naar aanleiding van") : "";
   // Bij "Overig" (vaak Eerste Kamer) staat de soort stuk in de titel, bijv. "Memorie van antwoord".
   if (!sub) {
@@ -279,7 +280,12 @@ async function runSearch({ query, terms } = {}) {
     return;
   }
 
-  state = { query, terms: [], passages: [], selected: new Set() };
+  // Dezelfde vraag opnieuw zoeken (bijv. met andere termen): zelfde notitie houden.
+  const noteId = state.query === query ? state.noteId : null;
+  state = { query, terms: [], passages: [], selected: new Set(), partial: false, noteId };
+  // pdf.js alvast laden: recente stukken zijn PDF's, en zo staat de lezer klaar
+  // als de eerste documenten binnenkomen.
+  loadPdfjs().catch(() => {});
   els.fractie.value = extractFractie(query);
   els.btn.disabled = true;
   els.results.innerHTML = "";
@@ -289,25 +295,39 @@ async function runSearch({ query, terms } = {}) {
   try {
     const level1 = parseDossiers(els.level1.value);
     const searchOpts = { ...opts, terms, pdfToText };
+    // Tussentijdse resultaten tonen zodra de eerste documenten binnen zijn.
+    let res1 = null, latest = null, finished = false, docsDone = 0, docsTotal = 0;
+    const partialStatus = () => setStatus(`Eerste resultaten staan hieronder. Nog bezig: ${docsDone} van ${docsTotal} documenten gelezen…`, { busy: true });
+    const showPartial = () => {
+      if (finished || !latest) return;
+      state.terms = latest.allTerms;
+      state.passages = mergePassages(latest.passages, res1?.passages, level1);
+      state.partial = true;
+      renderTerms();
+      renderResults();
+      partialStatus();
+    };
     // Niveau 1-dossier(s) apart doorzoeken, zodat die stukken er altijd tussen staan.
     const level1Search = level1.length && !opts.dossiers.length
-      ? search(query, { ...searchOpts, dossiers: level1, maxDocs: 8, maxPassages: 8 }).catch(() => null)
+      ? search(query, { ...searchOpts, dossiers: level1, maxDocs: 8, maxPassages: 8 }).then((r) => { res1 = r; showPartial(); return r; }).catch(() => null)
       : Promise.resolve(null);
-    const [res, res1] = await Promise.all([
-      search(query, { ...searchOpts, onProgress: (m) => setStatus(m, { busy: true }) }),
-      level1Search,
-    ]);
-    const isLevel1 = (p) => level1.includes(p.doc.dossier);
-    const key = (p) => `${p.doc.id}#${p.index}`;
-    const seen = new Set();
-    const merged = [];
-    for (const p of [...(res1?.passages || []), ...res.passages]) {
-      if (seen.has(key(p))) continue;
-      seen.add(key(p));
-      merged.push({ ...p, level1: isLevel1(p) });
+    const res = await search(query, {
+      ...searchOpts,
+      onProgress: (m) => {
+        const c = /\((\d+)\/(\d+)\)/.exec(m);
+        if (c) { docsDone = +c[1]; docsTotal = +c[2]; }
+        if (!latest) setStatus(m, { busy: true });
+        else if (c) partialStatus();
+      },
+      onPartial: (part) => { latest = part; docsDone = part.docsDone; docsTotal = part.docsTotal; showPartial(); },
+    });
+    if (level1.length && !opts.dossiers.length && !res1) {
+      setStatus("Bijna klaar: niveau 1-dossier doorzoeken…", { busy: true });
+      res1 = await level1Search;
     }
-    // Niveau 1 bovenaan, verder op relevantie.
-    merged.sort((a, b) => (b.level1 - a.level1) || b.score - a.score);
+    finished = true;
+    state.partial = false;
+    const merged = mergePassages(res.passages, res1?.passages, level1);
     state.terms = res.allTerms;
     state.passages = merged;
     renderTerms();
@@ -332,7 +352,23 @@ async function runSearch({ query, terms } = {}) {
     setStatus(msg, { error: true });
   } finally {
     els.btn.disabled = false;
+    if (state.partial) { state.partial = false; renderResults(); }
   }
+}
+
+// Resultaten van de hoofdzoekopdracht en het niveau 1-dossier samenvoegen.
+function mergePassages(main, lvl1 = [], level1 = []) {
+  const key = (p) => `${p.doc.id}#${p.index}`;
+  const seen = new Set();
+  const merged = [];
+  for (const p of [...(lvl1 || []), ...main]) {
+    if (seen.has(key(p))) continue;
+    seen.add(key(p));
+    merged.push({ ...p, level1: level1.includes(p.doc.dossier) });
+  }
+  // Niveau 1 bovenaan, verder op relevantie.
+  merged.sort((a, b) => (b.level1 - a.level1) || b.score - a.score);
+  return merged;
 }
 
 function updateUrl(query) {
@@ -372,12 +408,20 @@ function visiblePassages() {
   return list;
 }
 
-// Nieuwste stuk per dossier onder de resultaten, om te wijzen op een mogelijk nieuwere lijn.
+// Draagt dit stuk de lijn van het kabinet uit? (Niet bij vragen van de Kamer,
+// moties, amendementen of verslagen van deskundigenbijeenkomsten.)
+function carriesGovLine(doc) {
+  if (isQuestionsOnly(doc)) return false;
+  const kind = `${doc.subtype || ""} ${(doc.title || "").split(/\s*;\s*/)[1] || ""}`;
+  return !/\b(motie|amendement|deskundigenbijeenkomst|rondetafelgesprek|hoorzitting)\b/i.test(kind);
+}
+
+// Nieuwste kabinetsstuk per dossier onder de resultaten, om te wijzen op een mogelijk nieuwere lijn.
 function newestPerDossier() {
   const m = new Map();
   for (const p of state.passages) {
     const k = p.doc.dossier;
-    if (!k) continue;
+    if (!k || !carriesGovLine(p.doc)) continue;
     if (!m.has(k) || p.doc.date > m.get(k).date) m.set(k, p.doc);
   }
   return m;
@@ -403,6 +447,7 @@ function renderResults() {
     const notices = [];
     if (old) notices.push(`<strong>Let op:</strong> dit antwoord is ouder dan 2 jaar. Controleer of dit nog de lijn van het kabinet is.`);
     if (newer) notices.push(`Er is een nieuwer stuk in dit dossier: <a href="${esc(newer.url)}" target="_blank" rel="noopener">${esc(citation(newer))}</a> (${esc(fmtDate(newer.date))}).`);
+    if (p.questionsOnly) notices.push(`Dit is een vraag uit een verslag van de Kamer. Dit stuk bevat geen antwoord. Het antwoord van het kabinet staat in de nota naar aanleiding van het verslag of de memorie van antwoord die daarna verscheen.`);
     if (p.alsoIn?.length) notices.push(`Dezelfde tekst staat ook in: ${p.alsoIn.map((o) => `<a href="${esc(o.url)}" target="_blank" rel="noopener">${esc(citation(o))}</a>`).join(", ")}.`);
     const type = typeLabel(d);
     const long = (p.question.length + p.answer.length) > 1100;
@@ -426,9 +471,10 @@ function renderResults() {
       </div>
       ${notices.map((n) => `<div class="notice">${n}</div>`).join("")}
       <div class="result-actions">
-        <label><input type="checkbox" class="pick" ${sel ? "checked" : ""}> Gebruik als bron</label>
+        <label${state.partial ? ' title="Even wachten tot het zoeken klaar is"' : ""}><input type="checkbox" class="pick" ${sel ? "checked" : ""}${state.partial ? " disabled" : ""}> Gebruik als bron</label>
         ${long ? `<button type="button" class="linkish more">Toon alles</button>` : ""}
         <button type="button" class="linkish copy-one">Kopieer passage</button>
+        <button type="button" class="linkish to-note-one"${state.partial ? " disabled" : ""}>Zet in notitie</button>
         <a href="${esc(d.url)}" target="_blank" rel="noopener">Open document ↗</a>
       </div>
     </article>`;
@@ -471,6 +517,7 @@ function updateSelection() {
   const n = state.selected.size;
   els.selCount.textContent = n;
   els.copy.disabled = n === 0;
+  els.toNote.disabled = state.partial;
 }
 
 // ---------------------------------------------------------------------------
@@ -479,7 +526,7 @@ function updateSelection() {
 
 function passageText(p) {
   const parts = [];
-  if (p.question) parts.push(`Vraag: ${p.question.replace(/\n/g, " ")}`);
+  if (p.question) parts.push(`${p.questionsOnly ? "Vraag uit een verslag (dit stuk bevat geen antwoord)" : "Vraag"}: ${p.question.replace(/\n/g, " ")}`);
   if (p.answer) parts.push(`${p.question ? "Antwoord: " : ""}${p.answer}`);
   return parts.join("\n");
 }
@@ -622,6 +669,8 @@ els.results.addEventListener("click", (e) => {
     e.target.remove();
   } else if (e.target.classList.contains("copy-one")) {
     copyText(sourceBlock(state.passages[i], 1).replace(/^\[1\] /, ""), "Passage gekopieerd");
+  } else if (e.target.classList.contains("to-note-one")) {
+    passagesToNote([state.passages[i]]);
   }
 });
 els.results.addEventListener("change", (e) => {
@@ -729,6 +778,72 @@ els.share.addEventListener("click", async () => {
   history.replaceState(null, "", location.pathname + location.search);
 })();
 
+// ---------------------------------------------------------------------------
+// Tabbladen en notities
+// ---------------------------------------------------------------------------
+
+const notes = initNotes({ toast, onCount: (n) => { $("#notes-count").textContent = n ? `(${n})` : ""; } });
+
+const tabs = {
+  zoeken: { btn: $("#tab-btn-zoeken"), panel: $("#tab-zoeken") },
+  notities: { btn: $("#tab-btn-notities"), panel: $("#tab-notities") },
+};
+function setTab(name) {
+  for (const [k, t] of Object.entries(tabs)) {
+    const on = k === name;
+    t.panel.hidden = !on;
+    t.btn.classList.toggle("active", on);
+    t.btn.setAttribute("aria-selected", String(on));
+    t.btn.tabIndex = on ? 0 : -1;
+  }
+  store.set("kz-tab", name);
+  if (name === "notities") notes.render();
+}
+for (const [k, t] of Object.entries(tabs)) {
+  t.btn.addEventListener("click", () => setTab(k));
+  t.btn.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const next = k === "zoeken" ? "notities" : "zoeken";
+    setTab(next);
+    tabs[next].btn.focus();
+  });
+}
+
+// Een passage als bron in een notitie.
+function noteSource(p) {
+  const d = p.doc;
+  const page = p.page ? `, blz. ${p.page}` : "";
+  return [`Bron: ${citation(d)} – ${niceTitle(d)} (${fmtDate(d.date)})${page}`, passageText(p), `Link: ${d.url}`].join("\n");
+}
+function noteIntro() {
+  const fr = els.fractie.value.trim();
+  const head = `Vraag (letterlijk)${fr ? ` – ${fr}` : ""}:\n${state.query}\n\n`;
+  return kind === "mondeling"
+    ? `${head}[Kamerlid] (${fr || "partij"})\n\nQ: \n\nA:\n- \n\nBij doorvragen\n- \n\nBRONNEN`
+    : `${head}Antwoord:\n\n\nBRONNEN`;
+}
+const shortTitle = (t) => (t.length > 60 ? t.slice(0, 57) + "…" : t);
+
+// Passages toevoegen aan de notitie van deze vraag (de eerste keer wordt die gemaakt).
+async function passagesToNote(ps, { openTab = false } = {}) {
+  if (ps.length) {
+    try { await addPageNumbers(ps); } catch { /* zonder paginanummers verder */ }
+  }
+  const first = state.query.split("\n")[0] || "Notitie";
+  const title = first.length > 90 ? first.slice(0, 90).replace(/\s+\S*$/, "") + " …" : first;
+  const isNew = !notes.exists(state.noteId);
+  const { note, added } = notes.append(
+    ps.map((p) => ({ text: noteSource(p), key: passageText(p).slice(0, 80) })),
+    { id: state.noteId, title, intro: noteIntro() },
+  );
+  state.noteId = note.id;
+  if (openTab) setTab("notities");
+  toast(isNew
+    ? `Notitie gemaakt${added ? ` met ${added} bron${added === 1 ? "" : "nen"}` : ""}`
+    : added ? `Toegevoegd aan notitie "${shortTitle(note.title)}"` : "Dit staat al in je notitie");
+}
+els.toNote.addEventListener("click", () => passagesToNote(selectedPassages(), { openTab: true }));
+
 // Lege staat met voorbeelden.
 const VOORBEELDEN = [
   "De leden van de JA21-fractie vragen wat de eventuele gevolgen van de carry-back zullen zijn in een brede vermogenswinstbelasting.",
@@ -750,3 +865,4 @@ function renderEmpty() {
 const params = new URLSearchParams(location.search);
 const initial = params.get("q");
 if (initial) { els.q.value = initial; runSearch({ query: initial }); } else { renderEmpty(); }
+setTab(initial ? "zoeken" : location.hash === "#notities" ? "notities" : store.get("kz-tab", "zoeken") === "notities" ? "notities" : "zoeken");

@@ -6,17 +6,22 @@
   <title>Is mijn vraag al gesteld?</title>
   <meta name="description" content="Zoek in eerdere antwoorden op Kamervragen, Kamerstukken en wetsbehandelingen over Arbeid en Vermogen.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231f3a68'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='white' font-family='Georgia,serif' font-weight='700'>?</text></svg>">
-  <link rel="stylesheet" href="css/style.css?v=20261203b">
+  <link rel="stylesheet" href="css/style.css?v=20261210">
 </head>
 <body>
   <header class="site-header">
     <div class="wrap">
       <h1>Is mijn vraag al gesteld?</h1>
       <p class="tagline">Zoek in eerdere antwoorden op Kamervragen, Kamerbrieven en wetsbehandelingen over de onderwerpen van Arbeid en Vermogen. Plak een vraag of typ een paar steekwoorden.</p>
+      <nav class="tabs" role="tablist" aria-label="Onderdelen">
+        <button type="button" role="tab" class="tab active" id="tab-btn-zoeken" aria-controls="tab-zoeken" aria-selected="true">Zoeken</button>
+        <button type="button" role="tab" class="tab" id="tab-btn-notities" aria-controls="tab-notities" aria-selected="false" tabindex="-1">Notities <span class="tab-count" id="notes-count"></span></button>
+      </nav>
     </div>
   </header>
 
   <main class="wrap">
+    <div id="tab-zoeken" role="tabpanel" aria-labelledby="tab-btn-zoeken">
     <form id="search-form" class="search-card" autocomplete="off">
       <label for="q" class="sr-only">Kamervraag of steekwoorden</label>
       <textarea id="q" name="q" rows="4" placeholder="Bijv.: De leden van de JA21-fractie vragen wat de gevolgen van de carry-back zullen zijn in een brede vermogenswinstbelasting.&#10;&#10;Of steekwoorden: box 3 groene beleggingen"></textarea>
@@ -108,6 +113,7 @@
           </div>
           <button class="btn primary block" id="copy-prompt" disabled>Kopieer vraag + bronnen</button>
           <button class="btn block" id="copy-fixed" type="button">Kopieer vaste instructie</button>
+          <button class="btn block" id="to-note" type="button">Maak notitie van deze vraag</button>
           <p class="small muted">Plak de <strong>vaste instructie</strong> één keer in een nieuw chatgesprek, samen met de bijlagen die je instructie noemt. Stuur daarna per Kamervraag <strong>vraag + bronnen</strong>. Paginanummers worden bij het kopiëren opgezocht in de PDF.</p>
           <details id="prompt-settings">
             <summary>Prompts instellen (<span id="kind-name">schriftelijk</span>)</summary>
@@ -136,15 +142,53 @@
         <ul id="doc-list"></ul>
       </details>
     </section>
+    </div>
+
+    <div id="tab-notities" role="tabpanel" aria-labelledby="tab-btn-notities" hidden>
+      <div class="notes-layout">
+        <aside class="notes-side">
+          <button class="btn primary block" id="note-new" type="button">+ Nieuwe notitie</button>
+          <label class="field small">Sjabloon voor een nieuwe notitie
+            <select id="note-template">
+              <option value="leeg">Leeg</option>
+              <option value="qa">Q&amp;A (mondelinge beantwoording)</option>
+              <option value="schriftelijk">Schriftelijk antwoord</option>
+            </select>
+          </label>
+          <input type="search" id="note-filter" placeholder="Zoek in je notities…" aria-label="Zoek in je notities">
+          <ul id="note-list" class="note-list"></ul>
+          <details class="notes-more">
+            <summary>Opslaan en back-up</summary>
+            <p class="small muted">Je notities worden alleen in deze browser op deze computer bewaard. Ze gaan niet naar GitHub en niet naar collega's. Wis je je browsergegevens, of werk je op een andere computer, dan zie je ze niet. Maak daarom af en toe een back-up.</p>
+            <button class="btn block" id="notes-download" type="button">Alles downloaden als tekst (.txt)</button>
+            <button class="btn block" id="notes-backup" type="button">Back-up maken</button>
+            <label class="btn block file-btn">Back-up terugzetten<input type="file" id="notes-restore" accept=".json,application/json" hidden></label>
+          </details>
+        </aside>
+        <section class="note-editor">
+          <div id="note-warn" class="notice-box" hidden>Je notities kunnen in deze browser niet worden bewaard (opslag vol of uitgeschakeld). Kopieer je tekst voordat je de pagina sluit.</div>
+          <div id="note-empty" class="empty">Nog geen notitie geopend. Klik op <strong>+ Nieuwe notitie</strong>. Of zoek een vraag op en klik bij een resultaat op <strong>Zet in notitie</strong>, of in het blok Conceptantwoord op <strong>Maak notitie van deze vraag</strong>.</div>
+          <div id="note-form" hidden>
+            <input type="text" id="note-title" class="note-title" placeholder="Titel, bijv. de vraag of het Kamerlid" aria-label="Titel van de notitie">
+            <textarea id="note-body" class="note-body" placeholder="Schrijf hier je antwoord of aantekeningen, of plak het antwoord van de chatbot." aria-label="Notitie"></textarea>
+            <div class="note-actions">
+              <span class="small muted" id="note-saved"></span>
+              <button class="btn" type="button" id="note-copy">Kopieer notitie</button>
+              <button class="btn danger" type="button" id="note-delete">Verwijderen</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
   </main>
 
   <footer class="site-footer">
     <div class="wrap small muted">
-      Bron: open data van <a href="https://zoek.officielebekendmakingen.nl" target="_blank" rel="noopener">officielebekendmakingen.nl</a> (KOOP). Alleen openbare stukken; er wordt niets opgeslagen. Controleer altijd de oorspronkelijke tekst.
+      Bron: open data van <a href="https://zoek.officielebekendmakingen.nl" target="_blank" rel="noopener">officielebekendmakingen.nl</a> (KOOP). Alleen openbare stukken. Prompts en notities worden alleen in je eigen browser bewaard. Controleer altijd de oorspronkelijke tekst.
     </div>
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="js/app.js?v=20261203b"></script>
+  <script type="module" src="js/app.js?v=20261210"></script>
 </body>
 </html>
