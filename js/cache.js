@@ -11,9 +11,14 @@ const DB_VERSION = 1;
 const STORES = ["docs", "pages"];
 const MAX = 300;
 
+// Wacht nooit lang op de opslag van de browser: reageert die niet (bijv. omdat
+// een werkplekbeleid het blokkeert), dan gaat de site zonder geheugen verder.
+const withTimeout = (promise, ms, fallback) =>
+  Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(fallback), ms))]);
+
 let dbPromise = null;
 function openDb() {
-  dbPromise ??= new Promise((resolve) => {
+  dbPromise ??= withTimeout(new Promise((resolve) => {
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -28,7 +33,7 @@ function openDb() {
     } catch {
       resolve(null);
     }
-  });
+  }), 2000, null);
   return dbPromise;
 }
 
@@ -61,7 +66,7 @@ export function makeCache(store) {
       try {
         const db = await openDb();
         if (!db) return null;
-        const row = await request(db.transaction(store).objectStore(store).get(key));
+        const row = await withTimeout(request(db.transaction(store).objectStore(store).get(key)), 1500, null);
         return row ? row.value : null;
       } catch {
         return null;

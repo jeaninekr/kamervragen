@@ -1,9 +1,9 @@
-import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261210b";
-import { makeCache } from "./cache.js?v=20261210b";
-import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261210b";
-import { initNotes } from "./notities.js?v=20261210b";
-import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210b";
-import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210b";
+import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261210c";
+import { makeCache } from "./cache.js?v=20261210c";
+import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261210c";
+import { initNotes } from "./notities.js?v=20261210c";
+import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210c";
+import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210c";
 
 // pdf.js wordt pas geladen als er een PDF gelezen moet worden.
 let pdfjsPromise = null;
@@ -306,12 +306,23 @@ async function runSearch({ query, terms } = {}) {
   els.docs.hidden = true;
   updateUrl(query);
   const t0 = performance.now();
+  // Laat zien dat de tool nog bezig is: teller in seconden, en na 12 seconden
+  // een melding dat de zoekdienst traag reageert.
+  let busyMsg = "Zoeken…";
+  const busy = (msg) => {
+    if (msg) busyMsg = msg;
+    const secs = Math.round((performance.now() - t0) / 1000);
+    const slow = secs >= 12 ? " De zoekdienst van officielebekendmakingen.nl reageert nu traag; de tool is nog bezig." : "";
+    setStatus(`${busyMsg}${secs >= 3 ? ` (${secs} s)` : ""}${slow}`, { busy: true });
+  };
+  const ticker = setInterval(() => { if (els.btn.disabled) busy(); }, 1000);
+  busy("Zoeken…");
   try {
     const level1 = parseDossiers(els.level1.value);
     const searchOpts = { ...opts, terms, pdfToText, docCache };
     // Tussentijdse resultaten tonen zodra de eerste documenten binnen zijn.
     let res1 = null, latest = null, finished = false, docsDone = 0, docsTotal = 0;
-    const partialStatus = () => setStatus(`Eerste resultaten staan hieronder. Nog bezig: ${docsDone} van ${docsTotal} documenten gelezen…`, { busy: true });
+    const partialStatus = () => busy(`Eerste resultaten staan hieronder. Nog bezig: ${docsDone} van ${docsTotal} documenten gelezen…`);
     const showPartial = () => {
       if (finished || !latest) return;
       state.terms = latest.allTerms;
@@ -330,13 +341,13 @@ async function runSearch({ query, terms } = {}) {
       onProgress: (m) => {
         const c = /\((\d+)\/(\d+)\)/.exec(m);
         if (c) { docsDone = +c[1]; docsTotal = +c[2]; }
-        if (!latest) setStatus(m, { busy: true });
+        if (!latest) busy(m);
         else if (c) partialStatus();
       },
       onPartial: (part) => { latest = part; docsDone = part.docsDone; docsTotal = part.docsTotal; showPartial(); },
     });
     if (level1.length && !opts.dossiers.length && !res1) {
-      setStatus("Bijna klaar: niveau 1-dossier doorzoeken…", { busy: true });
+      busy("Bijna klaar: niveau 1-dossier doorzoeken…");
       res1 = await level1Search;
     }
     finished = true;
@@ -366,6 +377,7 @@ async function runSearch({ query, terms } = {}) {
     const msg = e.name === "AbortError" ? "De zoekdienst reageert niet. Probeer het later opnieuw." : e.message;
     setStatus(msg, { error: true });
   } finally {
+    clearInterval(ticker);
     els.btn.disabled = false;
     if (state.partial) { state.partial = false; renderResults(); }
   }
