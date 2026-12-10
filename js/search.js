@@ -4,8 +4,8 @@
 // (vraag + antwoord, alinea's) op relevantie. Geen DOM-afhankelijkheden, zodat
 // dit bestand ook in Node getest kan worden.
 
-import { SYNONIEMEN } from "./synoniemen.js?v=20261210e";
-import { termsOf } from "./onderwerpen.js?v=20261210e";
+import { SYNONIEMEN } from "./synoniemen.js?v=20261210f";
+import { termsOf } from "./onderwerpen.js?v=20261210f";
 
 export const SRU_URL = "https://repository.overheid.nl/sru";
 const RARE_DF = 300; // termen die in maximaal zoveel stukken staan, halen we volledig op
@@ -307,6 +307,7 @@ export function parseRecord(rec) {
     const itemOf = (kind) => items.find((x) => x.manifestation === kind)?.$ || "";
     const xmlUrl = itemOf("xml") || (/\.xml$/.test(enriched.url || "") ? enriched.url : "");
     const pdfUrl = itemOf("pdf") || (/\.pdf$/.test(enriched.url || "") ? enriched.url : "");
+    const odtUrl = itemOf("odt"); // Word-versie (opent in Word), niet bij de nieuwste stukken
     return {
       id,
       title: m.owmskern.title,
@@ -323,6 +324,7 @@ export function parseRecord(rec) {
       creator: val(m.owmskern.creator),
       xmlUrl,
       pdfUrl,
+      odtUrl,
       unformatted: tp.documentstatus === "Onopgemaakt",
       url: enriched.preferredUrl || `https://zoek.officielebekendmakingen.nl/${id}.html`,
     };

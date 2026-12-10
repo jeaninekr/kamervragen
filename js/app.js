@@ -1,9 +1,10 @@
-import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261210e";
-import { makeCache } from "./cache.js?v=20261210e";
-import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261210e";
-import { initNotes } from "./notities.js?v=20261210e";
-import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210e";
-import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210e";
+import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261210f";
+import { makeCache } from "./cache.js?v=20261210f";
+import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261210f";
+import { makeZip, safeFileName } from "./zip.js?v=20261210f";
+import { initNotes } from "./notities.js?v=20261210f";
+import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210f";
+import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210f";
 
 // pdf.js wordt pas geladen als er een PDF gelezen moet worden.
 let pdfjsPromise = null;
@@ -25,7 +26,7 @@ const els = {
   form: $("#search-form"), q: $("#q"), btn: $("#search-btn"), status: $("#status"),
   termsPanel: $("#terms-panel"), terms: $("#terms"), addTerm: $("#add-term"), newTerm: $("#new-term"), rerun: $("#rerun"),
   results: $("#results"), concept: $("#concept"), selCount: $("#sel-count"), copy: $("#copy-prompt"),
-  copyFixed: $("#copy-fixed"), toNote: $("#to-note"), fractie: $("#fractie"), fixed: $("#prompt-fixed"), share: $("#share-settings"),
+  copyFixed: $("#copy-fixed"), toNote: $("#to-note"), zip: $("#download-zip"), fractie: $("#fractie"), fixed: $("#prompt-fixed"), share: $("#share-settings"),
   template: $("#prompt-template"), savePrompt: $("#save-prompt"), resetPrompt: $("#reset-prompt"), level1: $("#level1"),
   docs: $("#docs"), docCount: $("#doc-count"), docList: $("#doc-list"), toast: $("#toast"),
   subject: $("#subject"), themes: $("#themes"), themesBox: $("#themes-box"), from: $("#from"), to: $("#to"), dossier: $("#dossier"),
@@ -128,6 +129,7 @@ const store = {
 };
 
 let state = { query: "", terms: [], passages: [], selected: new Set() };
+let zipBusy = false; // bronnen worden als zip gedownload
 
 // ---------------------------------------------------------------------------
 // Hulpfuncties
@@ -597,6 +599,7 @@ function updateSelection() {
   els.selCount.textContent = n;
   els.copy.disabled = n === 0;
   els.toNote.disabled = state.partial;
+  els.zip.disabled = n === 0 || state.partial || zipBusy;
 }
 
 // ---------------------------------------------------------------------------
@@ -865,6 +868,122 @@ els.share.addEventListener("click", async () => {
   }
   history.replaceState(null, "", location.pathname + location.search);
 })();
+
+// ---------------------------------------------------------------------------
+// Aangevinkte bronnen downloaden als zip (PDF + Word-versie + bronnenlijst)
+// ---------------------------------------------------------------------------
+
+async function fetchBytes(url, ms = 60000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return new Uint8Array(await r.arrayBuffer());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function downloadSources() {
+  const picked = selectedPassages();
+  if (!picked.length || zipBusy) return;
+  picked.sort((a, b) => (b.level1 || 0) - (a.level1 || 0)); // zelfde volgorde als in de bronnenlijst voor de chatbot
+  const docs = [];
+  for (const p of picked) if (!docs.includes(p.doc)) docs.push(p.doc);
+  zipBusy = true;
+  els.zip.disabled = true;
+  const files = [];
+  const failed = [];
+  const base = new Map();
+  let done = 0;
+  setStatus(`Bronnen downloaden (0/${docs.length})…`, { busy: true });
+  const pdfjs = await loadPdfjs().catch(() => null);
+  docs.forEach((d, i) => {
+    const what = /Aanhangsel|^Handeling/.test(d.type) ? niceTitle(d) : typeLabel(d).text;
+    base.set(d, `${i + 1} - ${safeFileName(`${citation(d)} - ${what}`, 100)}`);
+  });
+  // Hooguit drie stukken tegelijk ophalen.
+  let next = 0;
+  const worker = async () => {
+    while (next < docs.length) {
+      const i = next++;
+      const d = docs[i];
+      const name = base.get(d);
+      if (d.pdfUrl) {
+        try {
+          const pdf = await fetchBytes(d.pdfUrl);
+          files.push({ order: i, ext: 0, name: `${name}.pdf`, data: pdf });
+          // Paginanummers meteen uit deze PDF halen. pdf.js neemt de data over, dus een kopie meegeven.
+          const need = picked.filter((p) => p.doc === d && !p.page && !p.pageUnknown);
+          if (need.length && pdfjs) {
+            let pages = await pagesCache.get(d.pdfUrl);
+            if (!pages) {
+              pages = await pdfPageTexts(pdf.slice(), pdfjs);
+              pagesCache.set(d.pdfUrl, pages);
+            }
+            for (const p of need) {
+              const page = findPage(pages, p.question || p.answer) || findPage(pages, p.answer);
+              if (page) p.page = page; else p.pageUnknown = true;
+            }
+          }
+        } catch {
+          failed.push(`${name}.pdf`);
+        }
+      }
+      if (d.odtUrl) {
+        try {
+          files.push({ order: i, ext: 1, name: `${name}.odt`, data: await fetchBytes(d.odtUrl) });
+        } catch {
+          failed.push(`${name}.odt (Word-versie)`);
+        }
+      }
+      setStatus(`Bronnen downloaden (${++done}/${docs.length})…`, { busy: true });
+    }
+  };
+  try {
+    await Promise.all([worker(), worker(), worker()]);
+    files.sort((a, b) => a.order - b.order || a.ext - b.ext);
+    // Bronnenlijst met vindplaats, paginanummer, link, passage en bestandsnaam.
+    const blocks = picked.map((p, k) => {
+      const d = p.doc;
+      const own = files.filter((f) => f.name.startsWith(base.get(d) + ".")).map((f) => f.name);
+      return `${sourceBlock(p, k + 1)}\nBestand: ${own.length ? own.join(" en ") : "niet gedownload, gebruik de link"}`;
+    });
+    const today = new Date();
+    const list = [
+      "Bronnen bij de vraag:",
+      state.query,
+      "",
+      `Gedownload op ${today.toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" })} met "Is mijn vraag al gesteld?".`,
+      "Per stuk de PDF en, waar die bestaat, de Word-versie (.odt, opent in Word).",
+      "",
+      blocks.join("\n\n"),
+      ...(failed.length ? ["", "Niet gelukt om te downloaden (open de link hierboven):", ...failed.map((f) => `- ${f}`)] : []),
+      "",
+    ].join("\r\n").replace(/\r?\n/g, "\r\n");
+    files.push({ name: "Bronnenlijst.txt", data: new TextEncoder().encode(list) });
+    const blob = makeZip(files.map(({ name, data }) => ({ name, data })));
+    const zipName = `Bronnen - ${safeFileName(state.query.split("\n")[0], 50)} - ${today.toISOString().slice(0, 10)}.zip`;
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement("a"), { href: url, download: zipName });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    const n = files.length - 1;
+    setStatus(`Zip gedownload: ${n} bestand${n === 1 ? "" : "en"} van ${docs.length} stuk${docs.length === 1 ? "" : "ken"}, plus een bronnenlijst.${failed.length ? ` ${failed.length} bestand(en) niet gelukt; zie de bronnenlijst.` : ""}`);
+    toast("Zip met bronnen gedownload");
+    renderResults(); // gevonden paginanummers tonen
+  } catch (e) {
+    console.error(e);
+    setStatus("Het downloaden van de bronnen is niet gelukt. Probeer het opnieuw.", { error: true });
+  } finally {
+    zipBusy = false;
+    updateSelection();
+  }
+}
+els.zip.addEventListener("click", downloadSources);
 
 // ---------------------------------------------------------------------------
 // Toezeggingen in de Tweede Kamer (open data Tweede Kamer)
