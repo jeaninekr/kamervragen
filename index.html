@@ -6,7 +6,7 @@
   <title>Is mijn vraag al gesteld?</title>
   <meta name="description" content="Zoek in eerdere antwoorden op Kamervragen, Kamerstukken en wetsbehandelingen over Arbeid en Vermogen.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231f3a68'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='white' font-family='Georgia,serif' font-weight='700'>?</text></svg>">
-  <link rel="stylesheet" href="css/style.css?v=20261210b">
+  <link rel="stylesheet" href="css/style.css?v=20261210c">
 </head>
 <body>
   <header class="site-header">
@@ -103,13 +103,13 @@
           <label><input type="checkbox" id="only-tz"> Alleen toezeggingen en moties</label>
           <span id="shown" class="muted small"></span>
         </div>
-        <details id="tz-panel" class="tz-panel" open hidden>
+        <section id="results" class="results" aria-label="Zoekresultaten"></section>
+        <details id="tz-panel" class="tz-panel" hidden>
           <summary><strong>Toezeggingen in de Tweede Kamer</strong> <span class="muted" id="tz-count"></span></summary>
           <p class="small muted">Uit het toezeggingenregister van de Tweede Kamer (open data, ministerie van Financiën), passend bij je zoektermen. Toezeggingen in de Eerste Kamer staan daar niet in: kijk daarvoor op eerstekamer.nl. Wat de bewindspersoon in een debat toezegt, vindt de tool wel als je onder Filters "Ook plenaire debatten" aanzet.</p>
           <ul id="tz-list" class="tz-list"></ul>
           <button type="button" class="linkish" id="tz-more" hidden></button>
         </details>
-        <section id="results" class="results" aria-label="Zoekresultaten"></section>
       </div>
 
       <aside id="concept" class="concept" hidden>
