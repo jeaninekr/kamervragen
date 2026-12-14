@@ -1,9 +1,9 @@
-import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261210g";
-import { makeCache } from "./cache.js?v=20261210g";
-import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261210g";
-import { initNotes } from "./notities.js?v=20261210g";
-import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261210g";
-import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261210g";
+import { search, applySynonyms, normalize, stem, tokenize, variantsOf, STOPWORDS, isQuestionsOnly, toezeggingSoort } from "./search.js?v=20261214";
+import { makeCache } from "./cache.js?v=20261214";
+import { zoekToezeggingen, toezeggingUrl } from "./toezeggingen.js?v=20261214";
+import { initNotes } from "./notities.js?v=20261214";
+import { ONDERWERPEN, detectOnderwerpen } from "./onderwerpen.js?v=20261214";
+import { pdfToParagraphs, pdfPageTexts, findPage } from "./pdf.js?v=20261214";
 
 // pdf.js wordt pas geladen als er een PDF gelezen moet worden.
 let pdfjsPromise = null;
@@ -771,6 +771,9 @@ els.results.addEventListener("change", (e) => {
 });
 
 for (const el of [els.sort, els.onlyQa, els.onlyRecent, els.onlyTz, els.kindFilter]) el.addEventListener("change", renderResults);
+// Sortering: standaard nieuwste eerst; een andere keuze wordt onthouden.
+els.sort.value = store.get("kz-sort", "date") === "relevance" ? "relevance" : "date";
+els.sort.addEventListener("change", () => store.set("kz-sort", els.sort.value));
 
 els.copy.addEventListener("click", async () => {
   els.copy.disabled = true;
